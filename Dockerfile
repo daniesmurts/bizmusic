@@ -46,6 +46,9 @@ RUN addgroup --system --gid 1001 nodejs
 RUN adduser --system --uid 1001 nextjs
 
 COPY --from=builder /app/public ./public
+# Read at runtime by src/lib/agreement-generator.ts (text of the licence agreement
+# PDF). The standalone build only contains traced JS, so it must be copied by hand.
+COPY --from=builder /app/publicoffer.md ./publicoffer.md
 COPY --from=builder --chown=nextjs:nodejs /app/.next/standalone ./
 COPY --from=builder --chown=nextjs:nodejs /app/.next/static ./.next/static
 

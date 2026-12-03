@@ -533,6 +533,11 @@ export async function submitContractAction(formData: ContractFormData) {
       await markLicenseFailed(provisionalLicenseId, message);
     }
     console.error("Contract submission error:", error);
-    return { success: false, error: message };
+    // The technical reason stays in licenses.generationError for admins; the
+    // client gets a message they can act on.
+    return {
+      success: false,
+      error: "Не удалось сформировать лицензионный договор. Попробуйте ещё раз через несколько минут или напишите в поддержку.",
+    };
   }
 }
