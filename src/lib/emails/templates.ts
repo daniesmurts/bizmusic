@@ -162,6 +162,34 @@ export function subscriptionEndedTemplate(): RenderedEmail {
   });
 }
 
+export function giftGrantedTemplate(input: { planName: string; giftedUntil: string; extended: boolean }): RenderedEmail {
+  const heading = input.extended ? "Подарочный доступ продлён" : "Вам подарен доступ";
+  return renderEmail({
+    subject: subject(heading),
+    preheader: `Тариф «${input.planName}» бесплатно до ${input.giftedUntil}.`,
+    heading,
+    blocks: [
+      p("Вам открыт тариф ", bold(input.planName), ` в ${BRAND_NAME}. Оплата не нужна.`),
+      facts(["Тариф", input.planName], ["Действует до", input.giftedUntil]),
+      muted("Карта не привязана, по окончании ничего не спишется. Чтобы продолжить после подарочного периода, оплатите подписку в кабинете: оплаченный период начнётся после подарочного."),
+      button(appUrl("/dashboard"), "Перейти в кабинет", false),
+    ],
+  });
+}
+
+export function giftEndedTemplate(): RenderedEmail {
+  return renderEmail({
+    subject: subject("Подарочный доступ завершён"),
+    preheader: "Оформите подписку, чтобы музыка продолжала играть.",
+    heading: "Подарочный доступ завершён",
+    blocks: [
+      p("Срок подарочного доступа истёк, музыкальный каталог приостановлен. Ваши плейлисты, локации и лицензионные документы сохранены."),
+      p("Оформите подписку, чтобы продолжить с того же места."),
+      button(appUrl("/dashboard/subscription"), "Оформить подписку", false),
+    ],
+  });
+}
+
 export function autoRenewOffTemplate(input: { accessUntil: string }): RenderedEmail {
   return renderEmail({
     subject: subject("Автопродление отключено"),

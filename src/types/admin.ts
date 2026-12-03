@@ -62,6 +62,13 @@ export interface AdminBusiness {
   kpp?: string | null;
   address: string;
   subscriptionStatus: string;
+  currentPlanSlug: string | null;
+  subscriptionExpiresAt: Date | null;
+  /** Set while the current period is a gift (giveaway, partner) */
+  giftedUntil: Date | null;
+  giftNote: string | null;
+  /** A saved card: the client pays by subscription */
+  hasCard: boolean;
   createdAt: Date;
   user: {
     email: string;

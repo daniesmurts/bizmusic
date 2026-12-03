@@ -3,8 +3,8 @@
  *
  * Until Dec 2026, retrying a failed licence document set the business to
  * ACTIVE with no payment and no end date; the billing cron never charges or
- * expires such accounts. Trials given by hand (npm run activate-trial) also
- * show up here, but they have an end date.
+ * expires such accounts without an end date. Trials and gifts given by hand
+ * also show up here; they have an end date, and the cron expires them then.
  *
  *   npx tsx scripts/find-unpaid-active.ts                # list only
  *   npx tsx scripts/find-unpaid-active.ts --deactivate   # set the "no end date" ones back to INACTIVE

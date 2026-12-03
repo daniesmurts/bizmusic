@@ -4,8 +4,10 @@
  *
  *   npx tsx scripts/activate-trial.ts client@example.ru 14
  *
- * No card is attached (rebillId stays null), so the billing cron never charges
- * or expires it; switch it off by hand when the trial ends.
+ * No card is attached (rebillId stays null), so nothing is charged; the
+ * billing cron sets it to EXPIRED once the end date passes.
+ * For giveaways and partners prefer the gift button in /admin/clients: it
+ * marks the access as a gift, emails the client and keeps it out of revenue.
  */
 import { explainDbError, loadTargetDb } from "./lib/target-db";
 

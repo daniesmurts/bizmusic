@@ -1,6 +1,6 @@
 import { db } from "@/db";
 import { platformSettings, businesses, referralAgents, commissionLedger } from "@/db/schema";
-import { eq, sql } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import { FinancialDashboardClient } from "./FinancialDashboardClient";
 import type { PlatformSettingsData, LiveData } from "./types";
 
@@ -25,7 +25,8 @@ export default async function AdminFinancialsPage() {
       count: sql<number>`cast(count(*) as int)`,
     })
     .from(businesses)
-    .where(eq(businesses.subscriptionStatus, "ACTIVE"))
+    // Gifted plans (giveaways, partners) bring no revenue: not counted as subscribers.
+    .where(and(eq(businesses.subscriptionStatus, "ACTIVE"), isNull(businesses.giftedUntil)))
     .groupBy(businesses.currentPlanSlug);
 
   const subscribersByTier: Record<string, number> = {};

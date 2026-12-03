@@ -14,6 +14,8 @@ import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { LicenseButton } from "./LicenseButton";
+import { GiftPlanDialog } from "./GiftPlanDialog";
+import { isGifted } from "@/lib/payments/checkout";
 import { cn } from "@/lib/utils";
 import { AdminBusiness } from "@/types/admin";
 
@@ -132,6 +134,15 @@ export const ClientTable = ({ clients }: ClientTableProps) => {
                         )}
                       </Badge>
 
+                      {isGifted({ subscriptionStatus: client.subscriptionStatus, giftedUntil: client.giftedUntil, rebillId: client.hasCard ? "card" : null }) && (
+                        <Badge
+                          title={client.giftNote ?? undefined}
+                          className="px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-widest border bg-white/5 border-white/10 text-neutral-300"
+                        >
+                          Подарок до {formatDate(client.giftedUntil!)}
+                        </Badge>
+                      )}
+
                       {client.licenses?.[0] && (
                         <Badge
                           className={cn(
@@ -164,6 +175,7 @@ export const ClientTable = ({ clients }: ClientTableProps) => {
                   </td>
                   <td className="py-4 px-6">
                     <div className="flex justify-end items-center gap-2">
+                      <GiftPlanDialog client={client} />
                       <LicenseButton 
                         businessId={client.id} 
                         hasLicense={!!client.licenses?.[0]} 

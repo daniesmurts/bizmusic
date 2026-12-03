@@ -31,6 +31,7 @@ export async function GET() {
         currentPlanSlug: true,
         billingInterval: true,
         cancelAtPeriodEnd: true,
+        giftedUntil: true,
         cardMask: true,
         cardExpiry: true,
         ttsMonthlyUsed: true,

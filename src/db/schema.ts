@@ -147,6 +147,10 @@ export const businesses = pgTable("businesses", {
   brandVoiceMonthlyPeriodStart: timestamp("brandVoiceMonthlyPeriodStart"),
   brandVoiceMonthlyPeriodEnd: timestamp("brandVoiceMonthlyPeriodEnd"),
   brandVoiceOverageCharsPurchased: integer("brandVoiceOverageCharsPurchased").default(0).notNull(),
+  // Подарочный доступ (розыгрыш, партнёрство), выданный администратором без оплаты.
+  // Заполнено, пока текущий период подарочный; очищается при первой оплате.
+  giftedUntil: timestamp("giftedUntil"),
+  giftNote: text("giftNote"),
   createdAt: timestamp("createdAt").defaultNow().notNull(),
   updatedAt: timestamp("updatedAt").notNull().$defaultFn(() => new Date()).$onUpdateFn(() => new Date()),
 }, (t) => ({

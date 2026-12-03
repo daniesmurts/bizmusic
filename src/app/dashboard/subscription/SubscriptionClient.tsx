@@ -18,7 +18,7 @@ import {
 } from "lucide-react";
 import { startFreeTrial, payNowAction, cancelSubscription, reactivateSubscription, removePaymentMethod, type CheckoutResult } from "@/lib/actions/payments";
 import { CheckoutSteps, useCheckoutIntent } from "@/components/dashboard/CheckoutSteps";
-import { canPayNow, checkoutHref, type BillingInterval } from "@/lib/payments/checkout";
+import { canPayNow, checkoutHref, isGifted, type BillingInterval } from "@/lib/payments/checkout";
 import { toast } from "sonner";
 import { useRouter } from "next/navigation";
 import { useState, useEffect, useRef } from "react";
@@ -43,6 +43,7 @@ interface BusinessData {
   trialEndsAt: string | null;
   subscriptionExpiresAt: string | null;
   cancelAtPeriodEnd: boolean;
+  giftedUntil: string | null;
   cardMask: string | null;
   cardExpiry: string | null;
   ttsMonthlyUsed: number;
@@ -259,7 +260,12 @@ export default function SubscriptionClient({ prices }: { prices: SubscriptionPri
 
   const isActive = businessData?.subscriptionStatus === "ACTIVE";
   const inTrial = !!businessData?.trialEndsAt && new Date(businessData.trialEndsAt) > new Date();
-  const showPayNow = !!businessData && canPayNow(businessData) && !businessData.cancelAtPeriodEnd;
+  // Without a card nothing renews, so "pay now" stays offered even after a cancellation.
+  const showPayNow = !!businessData && canPayNow(businessData) && (!businessData.cancelAtPeriodEnd || !businessData.cardMask);
+  const gifted = !!businessData && isGifted({ ...businessData, rebillId: businessData.cardMask });
+  const giftEndLabel = businessData?.giftedUntil
+    ? new Date(businessData.giftedUntil).toLocaleDateString("ru-RU", { day: "numeric", month: "long", year: "numeric" })
+    : "";
   const monthlyBySlug: Record<string, number> = {
     business: prices.businessMonthly,
     content: prices.contentMonthly,
@@ -359,7 +365,7 @@ export default function SubscriptionClient({ prices }: { prices: SubscriptionPri
                 "text-2xl sm:text-4xl md:text-5xl font-black uppercase tracking-tighter",
                 businessData?.subscriptionStatus === 'ACTIVE' ? 'text-neon' : 'text-white'
               )}>
-                {businessData?.subscriptionStatus === 'ACTIVE' ? (inTrial ? 'Пробный период' : 'Активирован') : 'Не подключена'}
+                {businessData?.subscriptionStatus === 'ACTIVE' ? (gifted ? 'Подарочный доступ' : inTrial ? 'Пробный период' : 'Активирован') : 'Не подключена'}
               </h3>
             </div>
             {businessData?.subscriptionStatus === 'ACTIVE' && (
@@ -370,7 +376,7 @@ export default function SubscriptionClient({ prices }: { prices: SubscriptionPri
                   : "bg-neon/10 border border-neon/20 text-neon"
               )}>
                 <ShieldCheck className="w-4 h-4" />
-                {businessData.cancelAtPeriodEnd ? "Отмена запланирована" : "Подписка активна"}
+                {gifted ? "Подарок" : businessData.cancelAtPeriodEnd ? "Отмена запланирована" : "Подписка активна"}
               </div>
             )}
           </div>
@@ -378,7 +384,9 @@ export default function SubscriptionClient({ prices }: { prices: SubscriptionPri
           {/* Description */}
           <p className="text-neutral-400 font-medium text-xs sm:text-sm leading-relaxed max-w-lg">
             {businessData?.subscriptionStatus === 'ACTIVE'
-              ? (businessData.cancelAtPeriodEnd
+              ? gifted
+                ? `Вам подарен тариф до ${giftEndLabel}. Карта не привязана, ничего не спишется. После этой даты доступ к музыке приостановится.`
+                : (businessData.cancelAtPeriodEnd
                   ? `Ваша подписка активна до ${new Date(businessData.subscriptionExpiresAt!).toLocaleDateString('ru-RU')}. После этого она не будет продлена.`
                   : businessData.trialEndsAt && new Date(businessData.trialEndsAt) > new Date()
                     ? `Пробный период активен. Первое списание — ${new Date(businessData.trialEndsAt).toLocaleDateString('ru-RU', { day: 'numeric', month: 'long', year: 'numeric' })}.`
@@ -389,7 +397,9 @@ export default function SubscriptionClient({ prices }: { prices: SubscriptionPri
           {showPayNow && (
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 rounded-2xl border border-neon/20 bg-neon/5 p-4 sm:p-5">
               <p className="text-sm text-neutral-300 leading-relaxed max-w-lg">
-                {inTrial
+                {gifted
+                  ? `Хотите, чтобы музыка играла и после ${giftEndLabel}? Оплатите подписку заранее: оплаченный период начнётся после подарочного.`
+                  : inTrial
                   ? `Не хотите ждать конца пробного периода? Оплатите сейчас — подписка будет действовать ${businessData?.billingInterval === "yearly" ? "год" : "месяц"} с сегодняшнего дня.`
                   : "Карта не привязана, поэтому подписка не продлится сама. Оплатите сейчас, чтобы доступ не прервался."}
               </p>
@@ -406,7 +416,7 @@ export default function SubscriptionClient({ prices }: { prices: SubscriptionPri
 
           {/* Actions */}
           <div className="flex flex-wrap items-center gap-3">
-            {businessData?.subscriptionStatus === 'ACTIVE' && !businessData.cancelAtPeriodEnd && (
+            {businessData?.subscriptionStatus === 'ACTIVE' && !businessData.cancelAtPeriodEnd && !gifted && (
               <Button 
                 variant="ghost" 
                 onClick={handleCancelSubscription}
@@ -416,7 +426,7 @@ export default function SubscriptionClient({ prices }: { prices: SubscriptionPri
                 {loading === "cancelling" ? "Отмена..." : "Отменить подписку"}
               </Button>
             )}
-            {businessData?.subscriptionStatus === 'ACTIVE' && businessData?.cancelAtPeriodEnd && (
+            {businessData?.subscriptionStatus === 'ACTIVE' && businessData?.cancelAtPeriodEnd && !!businessData.cardMask && (
               <Button
                 onClick={handleReactivateSubscription}
                 disabled={loading === "reactivating"}
@@ -562,6 +572,8 @@ export default function SubscriptionClient({ prices }: { prices: SubscriptionPri
               >
                 {isCurrent 
                   ? "Текущий" 
+                  : businessData?.subscriptionStatus === 'ACTIVE' && !businessData.cardMask
+                  ? "Оплатить"
                   : businessData?.subscriptionStatus === 'ACTIVE'
                   ? (tier.priceValue > (PLANS_UI.find(p => p.slug === businessData?.currentPlanSlug)?.priceValue || 0) ? "Улучшить" : "Понизить")
                   : loading === `${tier.slug}:trial` ? "..." : "Активировать"}

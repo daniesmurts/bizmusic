@@ -9,7 +9,7 @@ import {
   commissionLedger,
   users,
 } from "@/db/schema";
-import { eq, sql, and } from "drizzle-orm";
+import { eq, sql, and, isNull } from "drizzle-orm";
 import { checkRateLimit, buildRateLimitHeaders } from "@/lib/middleware/rate-limit";
 
 // ─── Types ──────────────────────────────────────────────────────────────────────
@@ -71,7 +71,8 @@ async function getLiveData(): Promise<LiveData> {
       count: sql<number>`cast(count(*) as int)`,
     })
     .from(businesses)
-    .where(eq(businesses.subscriptionStatus, "ACTIVE"))
+    // Gifted plans (giveaways, partners) bring no revenue: not counted as subscribers.
+    .where(and(eq(businesses.subscriptionStatus, "ACTIVE"), isNull(businesses.giftedUntil)))
     .groupBy(businesses.currentPlanSlug);
 
   const subscribersByTier: Record<string, number> = {};

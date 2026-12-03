@@ -6,10 +6,14 @@ import {
   addBillingPeriod,
   canPayNow,
   checkoutHref,
+  giftPeriod,
+  isGifted,
+  isPayingSubscriber,
   parseCheckoutMode,
   readCheckoutIntent,
+  usageWindowEnd,
 } from "@/lib/payments/checkout";
-import { subscriptionActivatedTemplate } from "@/lib/emails/templates";
+import { giftEndedTemplate, giftGrantedTemplate, subscriptionActivatedTemplate } from "@/lib/emails/templates";
 
 const NOW = new Date("2026-12-03T10:00:00Z");
 
@@ -71,4 +75,62 @@ test("activation email says paid or trial correctly", () => {
   const trial = subscriptionActivatedTemplate({ kind: "trial", trialEndsAt: "10 декабря 2026 г." });
   assert.equal(trial.subject, "Подписка активирована — Бизмюзик");
   assert.ok(trial.text.includes("Оплатить сразу") || trial.text.includes("оплатить сразу"));
+});
+
+// ─── Gifts and usage windows ─────────────────────────────────────────────────
+
+const GIFT_END = new Date("2027-03-03T10:00:00Z");
+
+test("paying during a gift starts after it; an ended gift is ignored", () => {
+  const during = activationDates("pay_now", "monthly", NOW, GIFT_END);
+  assert.equal(during.periodEnd.toISOString(), "2027-04-03T10:00:00.000Z");
+
+  const ended = activationDates("pay_now", "monthly", NOW, new Date("2026-12-01T00:00:00Z"));
+  assert.equal(ended.periodEnd.toISOString(), "2027-01-03T10:00:00.000Z");
+
+  // A trial or a charge of a saved card never uses the gift date.
+  assert.equal(activationDates("trial", "monthly", NOW, GIFT_END).periodEnd.toISOString(), "2026-12-10T10:00:00.000Z");
+});
+
+test("usage window is one month even for a yearly period, shorter only if the period is", () => {
+  assert.equal(usageWindowEnd(NOW, new Date("2027-12-03T10:00:00Z")).toISOString(), "2027-01-03T10:00:00.000Z");
+  assert.equal(usageWindowEnd(NOW, GIFT_END).toISOString(), "2027-01-03T10:00:00.000Z");
+  const trialEnd = new Date("2026-12-10T10:00:00Z");
+  assert.equal(usageWindowEnd(NOW, trialEnd).toISOString(), trialEnd.toISOString());
+});
+
+test("a new gift starts today; running unpaid access is extended", () => {
+  const fresh = giftPeriod({ subscriptionStatus: "INACTIVE", subscriptionExpiresAt: null, rebillId: null }, 3, NOW);
+  assert.equal(fresh.giftedUntil.toISOString(), "2027-03-03T10:00:00.000Z");
+  assert.equal(fresh.extendsCurrent, false);
+
+  const extended = giftPeriod({ subscriptionStatus: "ACTIVE", subscriptionExpiresAt: GIFT_END, rebillId: null }, 1, NOW);
+  assert.equal(extended.giftedUntil.toISOString(), "2027-04-03T10:00:00.000Z");
+  assert.equal(extended.extendsCurrent, true);
+
+  // Expired access is not extended from its old end date.
+  const lapsed = giftPeriod({ subscriptionStatus: "EXPIRED", subscriptionExpiresAt: "2026-11-01T00:00:00Z", rebillId: null }, 1, NOW);
+  assert.equal(lapsed.giftedUntil.toISOString(), "2027-01-03T10:00:00.000Z");
+  assert.equal(lapsed.extendsCurrent, false);
+});
+
+test("gift and paying states", () => {
+  assert.equal(isPayingSubscriber({ subscriptionStatus: "ACTIVE", subscriptionExpiresAt: GIFT_END, rebillId: "r1" }), true);
+  assert.equal(isPayingSubscriber({ subscriptionStatus: "ACTIVE", subscriptionExpiresAt: GIFT_END, rebillId: null }), false);
+  assert.equal(isPayingSubscriber({ subscriptionStatus: "EXPIRED", subscriptionExpiresAt: null, rebillId: "r1" }), false);
+
+  assert.equal(isGifted({ subscriptionStatus: "ACTIVE", giftedUntil: GIFT_END, rebillId: null }), true);
+  assert.equal(isGifted({ subscriptionStatus: "EXPIRED", giftedUntil: GIFT_END, rebillId: null }), false);
+  assert.equal(isGifted({ subscriptionStatus: "ACTIVE", giftedUntil: null, rebillId: null }), false);
+  assert.equal(isGifted({ subscriptionStatus: "ACTIVE", giftedUntil: GIFT_END, rebillId: "r1" }), false);
+});
+
+test("gift emails name the plan, the end date and that nothing is charged", () => {
+  const granted = giftGrantedTemplate({ planName: "Бизнес Про", giftedUntil: "3 марта 2027 г.", extended: false });
+  assert.equal(granted.subject, "Вам подарен доступ — Бизмюзик");
+  assert.ok(granted.text.includes("Действует до: 3 марта 2027 г."));
+  assert.ok(granted.text.includes("ничего не спишется"));
+  assert.equal(giftGrantedTemplate({ planName: "Бизнес Про", giftedUntil: "x", extended: true }).subject, "Подарочный доступ продлён — Бизмюзик");
+
+  assert.equal(giftEndedTemplate().subject, "Подарочный доступ завершён — Бизмюзик");
 });

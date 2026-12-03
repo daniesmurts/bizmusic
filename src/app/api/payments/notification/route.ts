@@ -8,7 +8,7 @@ import { and, eq, inArray, notInArray, sql } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { sendEmail } from "@/lib/email";
 import { subscriptionActivatedTemplate } from "@/lib/emails/templates";
-import { activationDates, parseCheckoutMode } from "@/lib/payments/checkout";
+import { activationDates, parseCheckoutMode, usageWindowEnd } from "@/lib/payments/checkout";
 import { getPlanBySlug } from "@/lib/payments/plans";
 import { formatPriceRub } from "@/lib/pricing";
 import { generateLicenseForBusiness } from "@/lib/license-documents";
@@ -338,7 +338,13 @@ export async function POST(req: Request) {
       }
 
       const now = new Date();
-      const { trialEndsAt, periodEnd } = activationDates(mode, interval, now);
+      // A payment during a running gift starts after it.
+      const runningGift =
+        payment.business.subscriptionStatus === "ACTIVE" && !payment.business.rebillId
+          ? payment.business.giftedUntil
+          : null;
+      const { trialEndsAt, periodEnd } = activationDates(mode, interval, now, runningGift);
+      const usageEnd = usageWindowEnd(now, periodEnd);
 
       const legalValidation = validateBusinessLegalData(
         {
@@ -361,13 +367,15 @@ export async function POST(req: Request) {
           subscriptionExpiresAt: periodEnd,
           subscriptionStatus: "ACTIVE",
           cancelAtPeriodEnd: false,
-          // Usage counters for the first period
+          // Paid from now on: no longer a gift (giftNote stays as history).
+          giftedUntil: null,
+          // Usage counters for the first month; after it they roll over monthly.
           ttsMonthlyUsed: 0,
           ttsMonthlyPeriodStart: now,
-          ttsMonthlyPeriodEnd: periodEnd,
+          ttsMonthlyPeriodEnd: usageEnd,
           aiMonthlyUsed: 0,
           aiMonthlyPeriodStart: now,
-          aiMonthlyPeriodEnd: periodEnd,
+          aiMonthlyPeriodEnd: usageEnd,
           updatedAt: now,
         })
         .where(eq(businesses.id, payment.businessId));

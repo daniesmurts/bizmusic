@@ -4,9 +4,16 @@ import { db } from "@/db";
 import { businesses, users, locations, playLogs, licenses } from "@/db/schema";
 import { eq, desc, sql, inArray } from "drizzle-orm";
 import { AdminBusiness } from "@/types/admin";
+import { getSessionUser } from "@/lib/auth/get-user";
 
 export async function getClientsAction() {
   try {
+    // Server actions can be called directly, not only from /admin: check the role here.
+    const actor = await getSessionUser();
+    if (actor?.role !== "ADMIN") {
+      return { success: false, error: "Недостаточно прав" };
+    }
+
     const clientsData = await db
       .select({
         id: businesses.id,
@@ -15,6 +22,11 @@ export async function getClientsAction() {
         kpp: businesses.kpp,
         address: businesses.address,
         subscriptionStatus: businesses.subscriptionStatus,
+        currentPlanSlug: businesses.currentPlanSlug,
+        subscriptionExpiresAt: businesses.subscriptionExpiresAt,
+        giftedUntil: businesses.giftedUntil,
+        giftNote: businesses.giftNote,
+        hasCard: sql<boolean>`${businesses.rebillId} IS NOT NULL`,
         createdAt: businesses.createdAt,
         user: {
           email: users.email,

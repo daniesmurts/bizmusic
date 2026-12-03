@@ -1,12 +1,13 @@
 import { NextResponse } from "next/server";
 import { db } from "@/db";
 import { businesses, payments, users } from "@/db/schema";
-import { eq, and, lte, isNotNull, desc } from "drizzle-orm";
+import { eq, and, lte, isNotNull, isNull, desc, inArray } from "drizzle-orm";
 import { tbank } from "@/lib/payments/tbank";
 import { PLANS } from "@/lib/payments/plans";
 import { getLivePlanPricing } from "@/lib/payments/plans-server";
+import { usageWindowEnd } from "@/lib/payments/checkout";
 import { sendEmail } from "@/lib/email";
-import { paymentFailedTemplate, subscriptionEndedTemplate, subscriptionRenewedTemplate, subscriptionSuspendedTemplate } from "@/lib/emails/templates";
+import { giftEndedTemplate, paymentFailedTemplate, subscriptionEndedTemplate, subscriptionRenewedTemplate, subscriptionSuspendedTemplate } from "@/lib/emails/templates";
 import crypto from "crypto";
 
 function verifyCronSecret(req: Request): boolean {
@@ -22,6 +23,50 @@ export const dynamic = 'force-dynamic';
 
 const MAX_BILLING_RETRIES = 3;
 
+/**
+ * Завершает активные подписки без сохранённой карты, у которых истёк срок.
+ * Без карты продлить подписку нечем, а основной цикл ниже берёт только
+ * подписки с rebillId. Иначе удаление карты (или пробный период без карты)
+ * оставляло бы доступ навсегда.
+ */
+async function expireCardlessSubscriptions(now: Date) {
+  // Одно атомарное UPDATE: если вебхук успел сохранить карту, условие
+  // rebillId IS NULL уже не выполнится и подписка не пострадает.
+  const expired = await db.update(businesses)
+    .set({
+      subscriptionStatus: "EXPIRED",
+      cancelAtPeriodEnd: false,
+      updatedAt: now,
+    })
+    .where(and(
+      eq(businesses.subscriptionStatus, "ACTIVE"),
+      isNull(businesses.rebillId),
+      lte(businesses.subscriptionExpiresAt, now)
+    ))
+    .returning({ id: businesses.id, userId: businesses.userId, giftedUntil: businesses.giftedUntil });
+
+  if (expired.length === 0) return [];
+
+  const owners = await db
+    .select({ id: users.id, email: users.email })
+    .from(users)
+    .where(inArray(users.id, expired.map((b) => b.userId)));
+  const emailByUserId = new Map(owners.map((o) => [o.id, o.email]));
+
+  for (const business of expired) {
+    console.log(`[Cron] Business ${business.id} has no saved card and its period ended. Expiring subscription.`);
+    const email = emailByUserId.get(business.userId);
+    if (!email) continue;
+    try {
+      await sendEmail({ to: email, ...(business.giftedUntil ? giftEndedTemplate() : subscriptionEndedTemplate()) });
+    } catch (emailError) {
+      console.error("[Cron] Failed to send expiration email:", emailError);
+    }
+  }
+
+  return expired.map((b) => ({ businessId: b.id, status: b.giftedUntil ? "gift_ended" : "expired_no_card" }));
+}
+
 export async function GET(req: Request) {
   try {
     // 1. Security: always require CRON_SECRET
@@ -30,6 +75,17 @@ export async function GET(req: Request) {
     }
 
     const now = new Date();
+
+    // Подписки без карты: только завершение, без списания.
+    // Ошибка здесь не должна мешать продлению подписок с картой.
+    const cardlessResults: { businessId: string; status: string; error?: string }[] = [];
+    try {
+      cardlessResults.push(...await expireCardlessSubscriptions(now));
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      console.error("[Cron] Failed to expire subscriptions without a card:", msg);
+      cardlessResults.push({ businessId: "-", status: "error", error: msg });
+    }
 
     // 2. Fetch LIVE prices from platform_settings (falls back to static PLANS)
     const livePrices = await getLivePlanPricing();
@@ -51,7 +107,7 @@ export async function GET(req: Request) {
         lte(businesses.subscriptionExpiresAt, now)
       ));
 
-    const results = [];
+    const results: { businessId: string; status: string; error?: string }[] = [...cardlessResults];
 
     // 3. Process each due subscription
     for (const { business, owner } of dueBusinesses) {
@@ -173,10 +229,10 @@ export async function GET(req: Request) {
               // Reset monthly usage counters for new billing period
               ttsMonthlyUsed: 0,
               ttsMonthlyPeriodStart: periodStartForCounters,
-              ttsMonthlyPeriodEnd: nextExpiration,
+              ttsMonthlyPeriodEnd: usageWindowEnd(periodStartForCounters, nextExpiration),
               aiMonthlyUsed: 0,
               aiMonthlyPeriodStart: periodStartForCounters,
-              aiMonthlyPeriodEnd: nextExpiration,
+              aiMonthlyPeriodEnd: usageWindowEnd(periodStartForCounters, nextExpiration),
               updatedAt: new Date()
             })
             .where(eq(businesses.id, business.id));
@@ -255,6 +311,7 @@ export async function GET(req: Request) {
     return NextResponse.json({
       success: true,
       processed: dueBusinesses.length,
+      expiredWithoutCard: cardlessResults.filter((r) => r.status === "expired_no_card" || r.status === "gift_ended").length,
       results
     });
 

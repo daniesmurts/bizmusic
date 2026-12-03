@@ -15,7 +15,7 @@ import { getPlanBySlug, getTtsTokenPackById } from "@/lib/payments/plans";
 import { getAuthUser } from "@/lib/auth/get-user";
 import { sendEmail } from "@/lib/email";
 import { autoRenewOffTemplate, autoRenewOnTemplate, subscriptionActivatedTemplate } from "@/lib/emails/templates";
-import { activationDates, canPayNow, parseCheckoutMode, type BillingInterval } from "@/lib/payments/checkout";
+import { activationDates, canPayNow, parseCheckoutMode, usageWindowEnd, type BillingInterval } from "@/lib/payments/checkout";
 import { getLivePlanPricing } from "@/lib/payments/plans-server";
 import { formatPriceRub } from "@/lib/pricing";
 import { validateBusinessLegalData } from "@/lib/validation/business";
@@ -98,7 +98,12 @@ export async function startFreeTrial(
       return { success: false, error: "Отказано в доступе: вы не являетесь владельцем" };
     }
 
-    if (business.subscriptionStatus === "ACTIVE") {
+    // Active without a saved card (a gift, or the card was removed): nothing
+    // would ever bill a new plan, so the change goes through payment. No trial:
+    // the client already has access. A payment during a gift starts after it.
+    if (business.subscriptionStatus === "ACTIVE" && !business.rebillId) {
+      mode = "pay_now";
+    } else if (business.subscriptionStatus === "ACTIVE") {
       // If the user is already active, we just update their plan choice.
       // Card verification is already done (rebillId exists).
       // The new price will be charged at the next billing cycle by the cron.
@@ -342,10 +347,10 @@ export async function payNowAction(businessId: string): Promise<CheckoutResult> 
         cardExpiry: charge.ExpDate || business.cardExpiry,
         ttsMonthlyUsed: 0,
         ttsMonthlyPeriodStart: now,
-        ttsMonthlyPeriodEnd: periodEnd,
+        ttsMonthlyPeriodEnd: usageWindowEnd(now, periodEnd),
         aiMonthlyUsed: 0,
         aiMonthlyPeriodStart: now,
-        aiMonthlyPeriodEnd: periodEnd,
+        aiMonthlyPeriodEnd: usageWindowEnd(now, periodEnd),
         updatedAt: now,
       })
       .where(eq(businesses.id, businessId));
@@ -456,6 +461,14 @@ export async function reactivateSubscription(businessId: string) {
 
     if (business.subscriptionStatus !== "ACTIVE" || !business.cancelAtPeriodEnd) {
       return { success: false, error: "Подписка не ожидает отмены" };
+    }
+
+    // Без карты продлить нечем: подписка всё равно завершится в конце периода.
+    if (!business.rebillId) {
+      return {
+        success: false,
+        error: "Карта удалена, поэтому подписку нельзя продлить автоматически. После окончания текущего периода оформите подписку заново.",
+      };
     }
 
     await db.update(businesses)
