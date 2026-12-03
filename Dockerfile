@@ -32,6 +32,10 @@ ENV NEXT_TELEMETRY_DISABLED=1
 RUN node scripts/validate-env.mjs
 # Webpack + Sentry plugin exceed Node's default heap; CI runners have 16 GB.
 RUN NODE_OPTIONS=--max-old-space-size=6144 npm run build
+# Migration runner for container start: one self-contained file (pg, drizzle
+# migrator, Yandex CA), since the standalone output only has traced modules.
+RUN npx esbuild scripts/migrate-on-start.ts --bundle --platform=node --target=node20 \
+      --external:pg-native --outfile=/app/migrate-on-start.cjs
 
 # Stage 3: Runner
 FROM node:20-alpine AS runner
@@ -51,6 +55,9 @@ COPY --from=builder /app/public ./public
 COPY --from=builder /app/publicoffer.md ./publicoffer.md
 COPY --from=builder --chown=nextjs:nodejs /app/.next/standalone ./
 COPY --from=builder --chown=nextjs:nodejs /app/.next/static ./.next/static
+# Pending drizzle/ migrations are applied on start, before the server (see CMD).
+COPY --from=builder /app/migrate-on-start.cjs ./migrate-on-start.cjs
+COPY --from=builder /app/drizzle ./drizzle
 
 # Russian Trusted Root CA, needed by Sber SaluteSpeech (ngw.devices.sberbank.ru).
 # Added to Node's trust store instead of disabling TLS verification. Node logs a
@@ -64,4 +71,5 @@ EXPOSE 8080
 ENV PORT=8080
 ENV HOSTNAME="0.0.0.0"
 
-CMD ["node", "server.js"]
+# A failed migration stops the start: the new code never runs on an old schema.
+CMD ["sh", "-c", "node migrate-on-start.cjs && exec node server.js"]
