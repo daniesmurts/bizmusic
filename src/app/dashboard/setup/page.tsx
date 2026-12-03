@@ -7,6 +7,8 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { updateBusinessProfileAction } from "@/lib/actions/settings";
 import { validateBusinessLegalData } from "@/lib/validation/business";
+import { CheckoutSteps, useCheckoutIntent } from "@/components/dashboard/CheckoutSteps";
+import { checkoutHref } from "@/lib/payments/checkout";
 
 type SetupForm = {
   inn: string;
@@ -18,7 +20,10 @@ type SetupForm = {
 
 export default function DashboardSetupPage() {
   const router = useRouter();
+  const intent = useCheckoutIntent();
   const [loading, setLoading] = useState(true);
+  const [contractSigned, setContractSigned] = useState(false);
+  const [subscribed, setSubscribed] = useState(false);
   const [saving, setSaving] = useState(false);
   const [form, setForm] = useState<SetupForm>({
     inn: "",
@@ -45,6 +50,9 @@ export default function DashboardSetupPage() {
           contactPerson: business.contactPerson || "",
           phone: business.phone || "",
         });
+        const license = business.licenses?.[0];
+        setContractSigned(license?.documentStatus === "READY" || !!license?.pdfUrl);
+        setSubscribed(business.subscriptionStatus === "ACTIVE");
       } catch {
         toast.error("Не удалось загрузить данные компании");
       } finally {
@@ -88,7 +96,12 @@ export default function DashboardSetupPage() {
       }
 
       toast.success("Реквизиты сохранены");
-      router.push("/dashboard/subscription");
+      // Next step towards the plan: the agreement, unless it is already signed.
+      router.push(
+        contractSigned || subscribed
+          ? checkoutHref("/dashboard/subscription", intent)
+          : checkoutHref("/dashboard/contract", intent),
+      );
       router.refresh();
     } catch {
       toast.error("Произошла ошибка при сохранении");
@@ -109,10 +122,13 @@ export default function DashboardSetupPage() {
 
   return (
     <div className="mx-auto max-w-3xl px-4 py-10">
+      {!subscribed && (
+        <CheckoutSteps className="mb-6" current="details" done={{ contract: contractSigned }} intent={intent} />
+      )}
       <div className="mb-6 space-y-2">
-        <h1 className="text-3xl font-black uppercase tracking-tight text-white">Завершите настройку компании</h1>
+        <h1 className="text-3xl font-black uppercase tracking-tight text-white">Реквизиты компании</h1>
         <p className="text-sm text-neutral-400">
-          Для подключения подписки заполните обязательные юридические реквизиты: ИНН, название и адрес.
+          ИНН, название и адрес войдут в лицензионный договор. Заполняется один раз — на следующем шаге поля подставятся сами.
         </p>
       </div>
 

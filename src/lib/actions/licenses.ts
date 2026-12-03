@@ -3,260 +3,76 @@
 import { db } from "@/db";
 import { businesses, licenses, users, locations } from "@/db/schema";
 import { eq, desc, inArray, and } from "drizzle-orm";
-import { generateLicensePDF } from "@/lib/license-generator";
-import { generateAgreementPDF } from "@/lib/agreement-generator";
-import { mergePdfBuffers } from "@/lib/document-bundle";
+import {
+  buildLicenseBundle,
+  generateLicenseForBusiness,
+  markLicenseFailed,
+  regenerateLicenseDocument,
+  uploadLicensePdf,
+} from "@/lib/license-documents";
 import { syncUserAndLegalAcceptance } from "@/lib/legal-acceptance";
-import { uploadFileBuffer, getFilePublicUrl } from "@/lib/storage";
 import { revalidatePath } from "next/cache";
-import { getAuthUser } from "@/lib/auth/get-user";
+import { getAuthUser, getSessionUser } from "@/lib/auth/get-user";
 
-interface BundleInput {
-  legalName: string;
-  inn: string;
-  ogrn?: string;
-  kpp?: string;
-  regAddress: string;
-  contactPerson?: string;
-  signingName: string;
-  acceptedAt: Date;
-  licenseNumber: string;
-  validFrom: Date;
-  validTo: Date;
-  verificationUrl: string;
+async function getSignedInActor() {
+  const user = await getSessionUser();
+  return user ? { id: user.id, isAdmin: user.role === "ADMIN" } : null;
 }
 
-async function buildLicenseBundle(input: BundleInput): Promise<Buffer> {
-  const agreementBuffer = await generateAgreementPDF({
-    legalName: input.legalName,
-    inn: input.inn,
-    ogrn: input.ogrn,
-    kpp: input.kpp,
-    regAddress: input.regAddress,
-    contactPerson: input.contactPerson,
-    signingName: input.signingName,
-    acceptedAt: input.acceptedAt,
-  });
+/** Admin only: create a licence from the business's saved details. */
+export async function generateLicenseAction(businessId: string) {
+  const actor = await getSignedInActor();
+  if (!actor?.isAdmin) {
+    return { success: false as const, error: "Недостаточно прав" };
+  }
 
-  const certificateBuffer = await generateLicensePDF({
-    businessName: input.legalName,
-    inn: input.inn,
-    licenseNumber: input.licenseNumber,
-    validFrom: input.validFrom.toLocaleDateString("ru-RU"),
-    validTo: input.validTo.toLocaleDateString("ru-RU"),
-    verificationUrl: input.verificationUrl,
-    signingName: input.signingName,
-  });
-
-  return mergePdfBuffers([agreementBuffer, certificateBuffer]);
-}
-
-async function markLicenseFailed(licenseId: string, message: string) {
-  await db.update(licenses)
-    .set({
-      documentStatus: "FAILED",
-      generationError: message,
-    })
-    .where(eq(licenses.id, licenseId));
+  const result = await generateLicenseForBusiness(businessId);
+  if (result.success) {
+    revalidatePath("/admin/clients");
+    revalidatePath("/admin/logs");
+  }
+  return result;
 }
 
 /**
- * Generate a new license for a business
+ * Rebuild the PDF of a licence whose generation failed. Allowed for the
+ * business owner and admins. Never changes the subscription: access is only
+ * granted by a confirmed payment.
  */
-export async function generateLicenseAction(businessId: string) {
-  let licenseId: string | null = null;
-  try {
-    // 1. Fetch business details
-    const business = await db.query.businesses.findFirst({
-      where: eq(businesses.id, businessId),
-      with: {
-        user: {
-          columns: {
-            termsAcceptedAt: true,
-          },
-        },
-      },
-    });
-
-    if (!business) {
-      return { success: false, error: "Бизнес не найден" };
-    }
-
-    // 2. Prepare license data
-    const licenseNumber = `BM-${Date.now()}-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
-    const validFrom = new Date();
-    const validTo = new Date();
-    validTo.setFullYear(validTo.getFullYear() + 1); // 1 year validity
-
-    licenseId = crypto.randomUUID();
-    const appUrl = process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000';
-    const verificationUrl = `${appUrl}/verify/${licenseId}`;
-
-    // 3. Persist generation start for observability and retry flow
-    await db.insert(licenses).values({
-      id: licenseId,
-      businessId: business.id,
-      licenseNumber,
-      signingName: business.contactPerson || business.legalName,
-      issuedAt: validFrom,
-      expiresAt: validTo,
-      validFrom,
-      validTo,
-      pdfUrl: "",
-      totalCost: 0,
-      documentStatus: "GENERATING",
-      generationError: null,
-      agreementAcceptedAt: business.user?.termsAcceptedAt || new Date(),
-    });
-
-    // 4. Generate agreement and certificate, then merge into one legal bundle PDF
-    const pdfBuffer = await buildLicenseBundle({
-      legalName: business.legalName,
-      inn: business.inn,
-      ogrn: business.ogrn || undefined,
-      kpp: business.kpp || undefined,
-      regAddress: business.address,
-      contactPerson: business.contactPerson || undefined,
-      signingName: business.contactPerson || business.legalName,
-      acceptedAt: business.user?.termsAcceptedAt || new Date(),
-      licenseNumber,
-      validFrom,
-      validTo,
-      verificationUrl,
-    });
-
-    // 5. Upload to object storage (with 30s timeout).
-    const uploadTimeout = new Promise<never>((_, reject) =>
-      setTimeout(() => reject(new Error("Upload timed out after 30 seconds")), 30_000)
-    );
-    await Promise.race([
-      uploadFileBuffer(pdfBuffer, `${licenseId}.pdf`, "licenses", "application/pdf"),
-      uploadTimeout,
-    ]);
-    // Stable /api/media URL (presigns on read), safe to store in the DB.
-    const publicUrl = getFilePublicUrl(`${licenseId}.pdf`, "licenses");
-
-    // 7. Mark generation ready
-    const [license] = await db.update(licenses)
-      .set({
-        pdfUrl: publicUrl,
-        documentStatus: "READY",
-        generationError: null,
-      })
-      .where(eq(licenses.id, licenseId))
-      .returning();
-
-    // 8. Update business status
-    // subscriptionStatus remains INACTIVE until payment is confirmed via webhook
-    // This prevents free access just by signing the agreement.
-    await db.update(businesses)
-      .set({ updatedAt: new Date() })
-      .where(eq(businesses.id, businessId));
-
-    revalidatePath("/admin/clients");
-    revalidatePath("/admin/logs");
-
-    return { success: true, data: license };
-  } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : "Failed to generate license";
-    if (licenseId) {
-      await markLicenseFailed(licenseId, message);
-    }
-    console.error("License generation error:", error);
-    return { success: false, error: message };
-  }
-}
-
 export async function retryLicenseGenerationAction(licenseId: string) {
-  try {
-    const license = await db.query.licenses.findFirst({
-      where: eq(licenses.id, licenseId),
-      with: {
-        business: {
-          with: {
-            user: {
-              columns: { termsAcceptedAt: true },
-            },
-          },
-        },
-      },
-    });
-
-    if (!license) {
-      return { success: false, error: "Лицензия не найдена" };
-    }
-
-    await db.update(licenses)
-      .set({ documentStatus: "GENERATING", generationError: null })
-      .where(eq(licenses.id, licenseId));
-
-    const appUrl = process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000';
-    const verificationUrl = `${appUrl}/verify/${license.id}`;
-
-    const pdfBuffer = await buildLicenseBundle({
-      legalName: license.business.legalName,
-      inn: license.business.inn,
-      ogrn: license.business.ogrn || undefined,
-      kpp: license.business.kpp || undefined,
-      regAddress: license.business.address,
-      contactPerson: license.business.contactPerson || undefined,
-      signingName: license.signingName,
-      acceptedAt: license.agreementAcceptedAt || license.business.user?.termsAcceptedAt || new Date(),
-      licenseNumber: license.licenseNumber,
-      validFrom: license.validFrom,
-      validTo: license.validTo,
-      verificationUrl,
-    });
-
-    await uploadFileBuffer(
-      pdfBuffer,
-      `${license.id}.pdf`,
-      "licenses",
-      "application/pdf",
-    );
-    const publicUrl = getFilePublicUrl(`${license.id}.pdf`, "licenses");
-
-    const [updated] = await db.update(licenses)
-      .set({
-        pdfUrl: publicUrl,
-        documentStatus: "READY",
-        generationError: null,
-      })
-      .where(eq(licenses.id, license.id))
-      .returning();
-
-    // Mark business as active
-    await db.update(businesses)
-      .set({ subscriptionStatus: "ACTIVE" })
-      .where(eq(businesses.id, license.businessId));
-
-    revalidatePath("/admin/clients");
-    revalidatePath("/admin/logs");
-    revalidatePath("/dashboard/contract");
-
-    return { success: true, data: updated };
-  } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : "Не удалось повторно сформировать документ";
-    await markLicenseFailed(licenseId, message);
-    console.error("Retry license generation error:", error);
-    return { success: false, error: message };
+  const actor = await getSignedInActor();
+  if (!actor) {
+    return { success: false as const, error: "Авторизация обязательна" };
   }
+
+  const license = await db.query.licenses.findFirst({
+    where: eq(licenses.id, licenseId),
+    columns: { id: true },
+    with: { business: { columns: { userId: true } } },
+  });
+  if (!license || (!actor.isAdmin && license.business.userId !== actor.id)) {
+    return { success: false as const, error: "Лицензия не найдена" };
+  }
+
+  const result = await regenerateLicenseDocument(licenseId);
+  if (!result.success) {
+    // The technical reason is stored on the licence for admins.
+    return {
+      success: false as const,
+      error: actor.isAdmin ? result.error : "Не удалось сформировать документ. Попробуйте позже или напишите в поддержку.",
+    };
+  }
+
+  revalidatePath("/admin/clients");
+  revalidatePath("/admin/logs");
+  revalidatePath("/dashboard/contract");
+  return result;
 }
 
 export async function retryFailedLicensesBatchAction(limit: number = 25) {
   try {
-    const user = await getAuthUser();
-
-    if (!user) {
-      return { success: false, error: "Unauthorized" };
-    }
-
-    const dbUser = await db.query.users.findFirst({
-      where: eq(users.id, user.id),
-      columns: { role: true },
-    });
-
-    if (!dbUser || dbUser.role !== "ADMIN") {
+    const actor = await getSignedInActor();
+    if (!actor?.isAdmin) {
       return { success: false, error: "Forbidden" };
     }
 
@@ -273,7 +89,7 @@ export async function retryFailedLicensesBatchAction(limit: number = 25) {
     const failed: string[] = [];
 
     for (const license of failedLicenses) {
-      const result = await retryLicenseGenerationAction(license.id);
+      const result = await regenerateLicenseDocument(license.id);
       if (result.success) {
         recovered += 1;
       } else {
@@ -281,6 +97,7 @@ export async function retryFailedLicensesBatchAction(limit: number = 25) {
       }
     }
 
+    revalidatePath("/admin/clients");
     return {
       success: true,
       data: {
@@ -297,35 +114,15 @@ export async function retryFailedLicensesBatchAction(limit: number = 25) {
 }
 
 /**
- * Fetch all licenses
+ * Public licence lookup for the inspector page /verify/[licenseId]. Returns
+ * only what that page shows; anyone with the licence ID may see it.
  */
-export async function getLicensesAction() {
-  try {
-    const licensesList = await db.query.licenses.findMany({
-      with: {
-        business: true
-      },
-      orderBy: [desc(licenses.issuedAt)],
-    });
-
-    return { success: true, data: licensesList };
-  } catch (error: unknown) {
-    console.error("Error fetching licenses:", error);
-    return { success: false, error: "Не удалось загрузить список лицензий" };
-  }
-}
-
 export async function getLicenseByIdAction(id: string) {
   try {
     const license = await db.query.licenses.findFirst({
       where: eq(licenses.id, id),
-      with: {
-        business: {
-          with: {
-            user: true
-          }
-        }
-      }
+      columns: { id: true, licenseNumber: true, expiresAt: true, pdfUrl: true },
+      with: { business: { columns: { legalName: true, inn: true } } },
     });
 
     if (!license) {
@@ -334,9 +131,8 @@ export async function getLicenseByIdAction(id: string) {
 
     return { success: true, data: license };
   } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : "Ошибка при получении лицензии";
     console.error("Error fetching license:", error);
-    return { success: false, error: message };
+    return { success: false, error: "Ошибка при получении лицензии" };
   }
 }
 
@@ -500,15 +296,7 @@ export async function submitContractAction(formData: ContractFormData) {
       verificationUrl,
     });
 
-    // Upload PDF to object storage (with 30s timeout).
-    const uploadTimeout = new Promise<never>((_, reject) =>
-      setTimeout(() => reject(new Error("Upload timed out after 30 seconds")), 30_000)
-    );
-    await Promise.race([
-      uploadFileBuffer(pdfBuffer, `${licenseId}.pdf`, "licenses", "application/pdf"),
-      uploadTimeout,
-    ]);
-    const publicUrl = getFilePublicUrl(`${licenseId}.pdf`, "licenses");
+    const publicUrl = await uploadLicensePdf(licenseId, pdfBuffer);
 
     await db.update(licenses)
       .set({

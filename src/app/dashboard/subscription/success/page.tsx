@@ -10,18 +10,20 @@ import { getPaymentStatus } from "@/lib/actions/payments";
 function SuccessContent() {
   const searchParams = useSearchParams();
   const orderId = searchParams.get("orderId");
-  const [verified, setVerified] = useState<boolean | null>(null);
+  // No orderId in the URL: nothing to verify.
+  const [verified, setVerified] = useState<boolean | null>(orderId ? null : false);
   const [trialEndsAt, setTrialEndsAt] = useState<string | null>(null);
+  const [paidUntil, setPaidUntil] = useState<string | null>(null);
+  const [paidNow, setPaidNow] = useState(false);
 
   useEffect(() => {
-    if (!orderId) {
-      setVerified(false);
-      return;
-    }
+    if (!orderId) return;
     getPaymentStatus(orderId).then((result) => {
       if (!result) { setVerified(false); return; }
       setVerified(result.status === "CONFIRMED" || result.status === "AUTHORIZED");
       setTrialEndsAt(result.trialEndsAt);
+      setPaidUntil(result.subscriptionExpiresAt);
+      setPaidNow(result.mode !== "trial");
     }).catch(() => setVerified(false));
   }, [orderId]);
 
@@ -47,8 +49,9 @@ function SuccessContent() {
     );
   }
 
-  const trialEndDate = trialEndsAt ? new Date(trialEndsAt) : (() => { const d = new Date(); d.setDate(d.getDate() + 7); return d; })();
-  const formattedDate = trialEndDate.toLocaleDateString("ru-RU", {
+  const keyDateIso = paidNow ? paidUntil : trialEndsAt;
+  const keyDate = keyDateIso ? new Date(keyDateIso) : (() => { const d = new Date(); d.setDate(d.getDate() + 7); return d; })();
+  const formattedDate = keyDate.toLocaleDateString("ru-RU", {
     day: "numeric",
     month: "long",
     year: "numeric"
@@ -62,8 +65,17 @@ function SuccessContent() {
       </div>
 
       <div className="space-y-4 max-w-xl">
-        <h2 className="text-5xl font-black uppercase tracking-tighter">Пробный период <span className="text-neon">активирован!</span></h2>
-        <p className="text-neutral-400 font-bold uppercase tracking-widest text-xs">Ваша карта успешно привязана (1 ₽ возвращен)</p>
+        {paidNow ? (
+          <>
+            <h2 className="text-5xl font-black uppercase tracking-tighter">Подписка <span className="text-neon">оплачена!</span></h2>
+            <p className="text-neutral-400 font-bold uppercase tracking-widest text-xs">Карта сохранена — подписка продлится автоматически</p>
+          </>
+        ) : (
+          <>
+            <h2 className="text-5xl font-black uppercase tracking-tighter">Пробный период <span className="text-neon">активирован!</span></h2>
+            <p className="text-neutral-400 font-bold uppercase tracking-widest text-xs">Ваша карта успешно привязана (1 ₽ возвращен)</p>
+          </>
+        )}
       </div>
 
       <div className="glass-dark border border-white/10 p-8 rounded-[3rem] w-full max-w-md space-y-6">
@@ -72,7 +84,7 @@ function SuccessContent() {
             <Calendar className="text-neon w-6 h-6" />
           </div>
           <div>
-            <p className="text-neutral-500 text-[10px] font-black uppercase tracking-widest">Первое списание</p>
+            <p className="text-neutral-500 text-[10px] font-black uppercase tracking-widest">{paidNow ? "Оплачено до" : "Первое списание"}</p>
             <p className="text-white font-black">{formattedDate}</p>
           </div>
         </div>

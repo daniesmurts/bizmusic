@@ -25,6 +25,7 @@ import { getBusinessDetailsAction } from "@/lib/actions/dashboard";
 import { useAuth } from "@/components/AuthProvider";
 import { getMyUnreadSupportReplyAction } from "@/lib/actions/support";
 import { isBusinessProfileComplete } from "@/lib/validation/business";
+import { checkoutHref, readCheckoutIntent } from "@/lib/payments/checkout";
 
 export default function DashboardLayout({
   children,
@@ -89,7 +90,11 @@ export default function DashboardLayout({
             legalName: result.data.legalName,
             address: result.data.address,
           });
-          if (needsSetup && !isSetupRoute) router.push("/dashboard/setup");
+          if (needsSetup && !isSetupRoute) {
+            // Keep a plan chosen elsewhere (?plan=…) so setup can continue to it.
+            const intent = readCheckoutIntent(new URLSearchParams(window.location.search));
+            router.push(checkoutHref("/dashboard/setup", intent));
+          }
         })
         .catch((err) => console.error("Failed to check business status in layout", err));
     }

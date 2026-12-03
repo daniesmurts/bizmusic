@@ -71,18 +71,41 @@ export function staffInviteTemplate(link: string, locationName: string): Rendere
 
 // ─── Subscription and payments ───────────────────────────────────────────────
 
-export function subscriptionActivatedTemplate(input: { trialEndsAt: string; licenseUrl?: string | null }): RenderedEmail {
+export function subscriptionActivatedTemplate(
+  input:
+    | { kind: "trial"; trialEndsAt: string; licenseUrl?: string | null }
+    | { kind: "paid"; planName: string; amount: string; paidUntil: string; licenseUrl?: string | null },
+): RenderedEmail {
+  const licenseNote = input.licenseUrl
+    ? [note("info", "Лицензионный пакет уже готов: ", link(input.licenseUrl, "скачать PDF"), ". Храните его на случай проверки.")]
+    : [];
+  const dashboard = button(appUrl("/dashboard"), "Перейти в кабинет", false);
+
+  if (input.kind === "paid") {
+    return renderEmail({
+      subject: subject("Подписка оплачена"),
+      preheader: `Оплачено ${input.amount}, подписка действует до ${input.paidUntil}.`,
+      heading: "Подписка оплачена",
+      blocks: [
+        p(`Спасибо! Оплата прошла, вам доступен полный функционал ${BRAND_NAME}.`),
+        facts(["Тариф", input.planName], ["Оплачено", input.amount], ["Действует до", input.paidUntil]),
+        muted("Карта сохранена: подписка продлится автоматически. Отключить автопродление можно в кабинете."),
+        ...licenseNote,
+        dashboard,
+      ],
+    });
+  }
+
   return renderEmail({
     subject: subject("Подписка активирована"),
-    preheader: `Платёж прошёл, пробный период активен до ${input.trialEndsAt}.`,
+    preheader: `Карта привязана, пробный период активен до ${input.trialEndsAt}.`,
     heading: "Подписка активирована",
     blocks: [
-      p("Ваш платёж успешно обработан. Пробный период активен до ", bold(input.trialEndsAt), "."),
+      p("Карта привязана. Пробный период активен до ", bold(input.trialEndsAt), "."),
       p(`Теперь вам доступен полный функционал ${BRAND_NAME} для легального музыкального оформления вашего заведения.`),
-      ...(input.licenseUrl
-        ? [note("info", "Лицензионный пакет уже готов: ", link(input.licenseUrl, "скачать PDF"), ". Храните его на случай проверки.")]
-        : []),
-      button(appUrl("/dashboard"), "Перейти в кабинет", false),
+      muted("Хотите оплатить сразу, не дожидаясь конца пробного периода? Это можно сделать на странице подписки."),
+      ...licenseNote,
+      dashboard,
     ],
   });
 }

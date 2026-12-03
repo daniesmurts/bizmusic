@@ -14,7 +14,10 @@ import { tbank } from "@/lib/payments/tbank";
 import { getPlanBySlug, getTtsTokenPackById } from "@/lib/payments/plans";
 import { getAuthUser } from "@/lib/auth/get-user";
 import { sendEmail } from "@/lib/email";
-import { autoRenewOffTemplate, autoRenewOnTemplate } from "@/lib/emails/templates";
+import { autoRenewOffTemplate, autoRenewOnTemplate, subscriptionActivatedTemplate } from "@/lib/emails/templates";
+import { activationDates, canPayNow, parseCheckoutMode, type BillingInterval } from "@/lib/payments/checkout";
+import { getLivePlanPricing } from "@/lib/payments/plans-server";
+import { formatPriceRub } from "@/lib/pricing";
 import { validateBusinessLegalData } from "@/lib/validation/business";
 
 const BRAND_VOICE_TIERS = {
@@ -43,7 +46,18 @@ const BRAND_VOICE_TIERS = {
 
 type BrandVoiceTier = keyof typeof BRAND_VOICE_TIERS;
 
-export async function startFreeTrial(businessId: string, planSlug: string, interval: "monthly" | "yearly" = "monthly") {
+/**
+ * Starts a subscription on the T-Bank payment page.
+ * - mode "trial":   1 ₽ card check, 7 days free, then automatic charging
+ * - mode "pay_now": full plan price today, no trial
+ * Both save the card for renewals. The webhook activates the subscription.
+ */
+export async function startFreeTrial(
+  businessId: string,
+  planSlug: string,
+  interval: BillingInterval = "monthly",
+  mode: "trial" | "pay_now" = "trial",
+): Promise<CheckoutResult> {
   try {
     const plan = getPlanBySlug(planSlug);
     if (!plan) return { success: false, error: "Тариф не найден" };
@@ -124,71 +138,230 @@ export async function startFreeTrial(businessId: string, planSlug: string, inter
       return { success: false, error: "Платежный шлюз не настроен (Отсутствуют ключи T-Bank)" };
     }
 
-    // Create a pending payment record. T-Bank strictly requires OrderId to be <= 36 characters.
-    const shortBizId = businessId.replace(/-/g, "").substring(0, 10);
-    const orderId = `TRL_${shortBizId}_${Date.now()}`;
-    const safeCustomerKey = business.userId.replace(/-/g, "").substring(0, 36);
-    const appUrl = process.env.NEXT_PUBLIC_APP_URL || "https://bizmuzik.ru";
-    
-    // 1.00 RUB for verification (100 kopeks)
-    const initResult = await tbank.init({
-      Amount: 100,
-      OrderId: orderId,
-      Description: `Верификация карты - ${plan.name}`,
-      ...(process.env.TBANK_TEST_MODE === 'true' ? {} : { Recurrent: 'Y' }),
-      CustomerKey: safeCustomerKey,
-      SuccessURL: `${appUrl}/dashboard/subscription/success?orderId=${orderId}`,
-      FailURL: `${appUrl}/dashboard/subscription/failure?orderId=${orderId}`,
-      NotificationURL: `${appUrl}/api/payments/notification`,
-      Receipt: {
-        Email: business.user?.email,
-        Taxation: 'usn_income_outcome',
-        Items: [
-          {
-            Name: `Верификация карты - ${plan.name}`,
-            Price: 100,
-            Quantity: 1,
-            Amount: 100,
-            Tax: 'none',
-            PaymentMethod: 'full_prepayment',
-            PaymentObject: 'service'
-          }
-        ]
-      },
-      DATA: {
-          planSlug: planSlug,
-          businessId: businessId,
-          interval: interval
-      }
-    });
-
-    if (!initResult.Success) {
-      console.error("T-Bank Init Failed:", initResult);
-      return { success: false, error: initResult.Message || initResult.Details || "Ошибка инициализации платежа" };
-    }
-
-    await db.insert(payments).values({
+    const amount = mode === "pay_now" ? await planPriceKopecks(planSlug, interval) : CARD_CHECK_KOPECKS;
+    const result = await createSubscriptionPaymentPage({
       businessId,
-      amount: 100,
-      status: "NEW",
-      orderId: orderId,
-      tbankPaymentId: initResult.PaymentId,
-      paymentType: "subscription",
-      metadata: {
-        planSlug,
-        interval,
-      },
-      recurrent: true,
+      userId: business.userId,
+      email: business.user?.email,
+      planSlug,
+      planName: plan.name,
+      interval,
+      mode,
+      amount,
     });
-
-    return { 
-      success: true, 
-      paymentUrl: initResult.PaymentURL 
-    };
+    return result;
   } catch (error: unknown) {
     console.error("Payment action error:", error);
     const message = error instanceof Error ? error.message : "Внутренняя ошибка сервера";
     return { success: false, error: message };
+  }
+}
+
+const CARD_CHECK_KOPECKS = 100; // 1 ₽, refunded by T-Bank
+
+/** paymentUrl: send the client to T-Bank; otherwise the change is already done. */
+export type CheckoutResult =
+  | { success: true; paymentUrl?: string; paidUntil?: string; message?: string }
+  | { success: false; error: string };
+
+async function planPriceKopecks(planSlug: string, interval: BillingInterval): Promise<number> {
+  const live = (await getLivePlanPricing())[planSlug];
+  const plan = getPlanBySlug(planSlug);
+  const pricing = live ?? (plan ? { monthlyPrice: plan.monthlyPrice, yearlyPrice: plan.yearlyPrice } : null);
+  if (!pricing) throw new Error("Тариф не найден");
+  return interval === "yearly" ? pricing.yearlyPrice : pricing.monthlyPrice;
+}
+
+function periodLabel(interval: BillingInterval) {
+  return interval === "yearly" ? "год" : "месяц";
+}
+
+/** Creates a T-Bank payment page for a subscription and records the pending payment. */
+async function createSubscriptionPaymentPage(input: {
+  businessId: string;
+  userId: string;
+  email: string | null | undefined;
+  planSlug: string;
+  planName: string;
+  interval: BillingInterval;
+  mode: "trial" | "pay_now";
+  amount: number;
+}) {
+  // T-Bank requires OrderId <= 36 characters.
+  const shortBizId = input.businessId.replace(/-/g, "").substring(0, 10);
+  const orderId = `${input.mode === "trial" ? "TRL" : "PAY"}_${shortBizId}_${Date.now()}`;
+  const safeCustomerKey = input.userId.replace(/-/g, "").substring(0, 36);
+  const appUrl = process.env.NEXT_PUBLIC_APP_URL || "https://bizmuzik.ru";
+  const description =
+    input.mode === "trial"
+      ? `Верификация карты - ${input.planName}`
+      : `Подписка «${input.planName}» — ${periodLabel(input.interval)}`;
+
+  const initResult = await tbank.init({
+    Amount: input.amount,
+    OrderId: orderId,
+    Description: description,
+    // Saves the card for renewals (not supported by the DEMO terminal).
+    ...(process.env.TBANK_TEST_MODE === "true" ? {} : { Recurrent: "Y" as const }),
+    CustomerKey: safeCustomerKey,
+    SuccessURL: `${appUrl}/dashboard/subscription/success?orderId=${orderId}`,
+    FailURL: `${appUrl}/dashboard/subscription/failure?orderId=${orderId}`,
+    NotificationURL: `${appUrl}/api/payments/notification`,
+    Receipt: {
+      Email: input.email ?? undefined,
+      Taxation: "usn_income_outcome",
+      Items: [
+        {
+          Name: description,
+          Price: input.amount,
+          Quantity: 1,
+          Amount: input.amount,
+          Tax: "none",
+          PaymentMethod: "full_prepayment",
+          PaymentObject: "service",
+        },
+      ],
+    },
+    DATA: { planSlug: input.planSlug, businessId: input.businessId, interval: input.interval, mode: input.mode },
+  });
+
+  if (!initResult.Success) {
+    console.error("T-Bank Init Failed:", initResult);
+    return { success: false as const, error: initResult.Message || initResult.Details || "Ошибка инициализации платежа" };
+  }
+
+  await db.insert(payments).values({
+    businessId: input.businessId,
+    amount: input.amount,
+    status: "NEW",
+    orderId,
+    tbankPaymentId: initResult.PaymentId,
+    paymentType: "subscription",
+    metadata: { planSlug: input.planSlug, interval: input.interval, mode: input.mode },
+    recurrent: true,
+  });
+
+  return { success: true as const, paymentUrl: initResult.PaymentURL };
+}
+
+/**
+ * Pay for the plan now instead of waiting for the trial to end, or attach a
+ * card to an account that has access without one. With a saved card it is
+ * charged right here; otherwise the client goes to the T-Bank page.
+ */
+export async function payNowAction(businessId: string): Promise<CheckoutResult> {
+  try {
+    const user = await getAuthUser();
+    if (!user) return { success: false as const, error: "Авторизация обязательна" };
+
+    const business = await db.query.businesses.findFirst({
+      where: eq(businesses.id, businessId),
+      with: { user: { columns: { email: true } } },
+    });
+    if (!business || business.userId !== user.id) {
+      return { success: false as const, error: "Бизнес не найден" };
+    }
+    if (!canPayNow(business)) {
+      return { success: false as const, error: "Подписка уже оплачена" };
+    }
+
+    const planSlug = business.currentPlanSlug;
+    const plan = planSlug ? getPlanBySlug(planSlug) : undefined;
+    if (!planSlug || !plan) {
+      return { success: false as const, error: "Сначала выберите тариф" };
+    }
+    if (!process.env.TBANK_TERMINAL_KEY || !process.env.TBANK_PASSWORD) {
+      return { success: false as const, error: "Платёжный шлюз не настроен" };
+    }
+
+    const interval: BillingInterval = business.billingInterval === "yearly" ? "yearly" : "monthly";
+    const amount = await planPriceKopecks(planSlug, interval);
+
+    if (!business.rebillId) {
+      return createSubscriptionPaymentPage({
+        businessId,
+        userId: business.userId,
+        email: business.user?.email,
+        planSlug,
+        planName: plan.name,
+        interval,
+        mode: "pay_now",
+        amount,
+      });
+    }
+
+    // Saved card: charge it now (same calls as the billing cron).
+    const shortBizId = businessId.replace(/-/g, "").substring(0, 10);
+    const orderId = `END_${shortBizId}_${Date.now()}`;
+    const description = `Подписка «${plan.name}» — ${periodLabel(interval)}`;
+    const initResult = await tbank.init({
+      Amount: amount,
+      OrderId: orderId,
+      Description: description,
+      Recurrent: "Y",
+      CustomerKey: business.userId.replace(/-/g, "").substring(0, 36),
+      Receipt: {
+        Email: business.user?.email ?? undefined,
+        Taxation: "usn_income_outcome",
+        Items: [
+          { Name: description, Price: amount, Quantity: 1, Amount: amount, Tax: "none", PaymentMethod: "full_prepayment", PaymentObject: "service" },
+        ],
+      },
+    });
+    if (!initResult.Success || !initResult.PaymentId) {
+      console.error("[PayNow] Init failed:", initResult);
+      return { success: false as const, error: "Не удалось начать оплату. Попробуйте позже." };
+    }
+
+    const charge = await tbank.charge({ PaymentId: initResult.PaymentId, RebillId: business.rebillId });
+    await db.insert(payments).values({
+      businessId,
+      amount,
+      status: charge.Success ? "CONFIRMED" : "REJECTED",
+      tbankPaymentId: initResult.PaymentId,
+      orderId,
+      paymentType: "subscription",
+      recurrent: true,
+      rebillId: business.rebillId,
+      errorCode: charge.ErrorCode !== "0" ? charge.ErrorCode : null,
+      metadata: { planSlug, interval, mode: "end_trial" },
+    });
+
+    if (!charge.Success) {
+      return { success: false as const, error: "Банк отклонил списание. Проверьте карту или оплатите другой картой." };
+    }
+
+    const now = new Date();
+    const { trialEndsAt, periodEnd } = activationDates("end_trial", interval, now);
+    await db.update(businesses)
+      .set({
+        trialEndsAt,
+        subscriptionExpiresAt: periodEnd,
+        cancelAtPeriodEnd: false,
+        cardMask: charge.Pan || business.cardMask,
+        cardExpiry: charge.ExpDate || business.cardExpiry,
+        ttsMonthlyUsed: 0,
+        ttsMonthlyPeriodStart: now,
+        ttsMonthlyPeriodEnd: periodEnd,
+        aiMonthlyUsed: 0,
+        aiMonthlyPeriodStart: now,
+        aiMonthlyPeriodEnd: periodEnd,
+        updatedAt: now,
+      })
+      .where(eq(businesses.id, businessId));
+
+    if (business.user?.email) {
+      const paidUntil = periodEnd.toLocaleDateString("ru-RU", { day: "numeric", month: "long", year: "numeric" });
+      sendEmail({
+        to: business.user.email,
+        ...subscriptionActivatedTemplate({ kind: "paid", planName: plan.name, amount: formatPriceRub(amount / 100), paidUntil }),
+      }).catch((err) => console.error("[PayNow] Failed to send email:", err));
+    }
+
+    return { success: true as const, paidUntil: periodEnd.toISOString() };
+  } catch (error: unknown) {
+    console.error("Pay now error:", error);
+    return { success: false as const, error: "Не удалось провести оплату. Попробуйте позже." };
   }
 }
 
@@ -198,7 +371,7 @@ export async function getPaymentStatus(orderId: string) {
 
   const payment = await db.query.payments.findFirst({
     where: eq(payments.orderId, orderId),
-    with: { business: { columns: { userId: true, trialEndsAt: true } } },
+    with: { business: { columns: { userId: true, trialEndsAt: true, subscriptionExpiresAt: true } } },
   });
 
   // Ensure the user owns the business associated with this payment
@@ -206,7 +379,9 @@ export async function getPaymentStatus(orderId: string) {
 
   return {
     status: payment.status,
+    mode: parseCheckoutMode(payment.metadata?.mode),
     trialEndsAt: payment.business.trialEndsAt?.toISOString() ?? null,
+    subscriptionExpiresAt: payment.business.subscriptionExpiresAt?.toISOString() ?? null,
   };
 }
 

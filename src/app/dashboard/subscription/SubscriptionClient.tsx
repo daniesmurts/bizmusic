@@ -13,12 +13,15 @@ import {
   Star,
   Trash2,
   Lock,
-  Loader2
+  Loader2,
+  Zap,
 } from "lucide-react";
-import { startFreeTrial, cancelSubscription, reactivateSubscription, removePaymentMethod } from "@/lib/actions/payments";
+import { startFreeTrial, payNowAction, cancelSubscription, reactivateSubscription, removePaymentMethod, type CheckoutResult } from "@/lib/actions/payments";
+import { CheckoutSteps, useCheckoutIntent } from "@/components/dashboard/CheckoutSteps";
+import { canPayNow, checkoutHref, type BillingInterval } from "@/lib/payments/checkout";
 import { toast } from "sonner";
 import { useRouter } from "next/navigation";
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { cn } from "@/lib/utils";
 import { useAuth } from "@/components/AuthProvider";
 import { isBusinessProfileComplete } from "@/lib/validation/business";
@@ -36,6 +39,7 @@ interface BusinessData {
   address: string | null;
   subscriptionStatus: string;
   currentPlanSlug: string | null;
+  billingInterval: BillingInterval | null;
   trialEndsAt: string | null;
   subscriptionExpiresAt: string | null;
   cancelAtPeriodEnd: boolean;
@@ -64,6 +68,15 @@ export default function SubscriptionClient({ prices }: { prices: SubscriptionPri
   const [businessData, setBusinessData] = useState<BusinessData | null>(null);
   const [initialFetchDone, setInitialFetchDone] = useState(false);
   const [isYearly, setIsYearly] = useState(false);
+  const intent = useCheckoutIntent();
+  const chosenPlanRef = useRef<HTMLDivElement | null>(null);
+
+  // Arriving with a chosen plan (from the agreement step): show that plan's period and scroll to it.
+  useEffect(() => {
+    if (!intent) return;
+    setIsYearly(intent.interval === "yearly");
+    chosenPlanRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+  }, [intent, initialFetchDone]);
 
   useEffect(() => {
     if (role === null) {
@@ -98,6 +111,14 @@ export default function SubscriptionClient({ prices }: { prices: SubscriptionPri
     return null;
   }
 
+  const profileComplete = !!businessData && isBusinessProfileComplete({
+    inn: businessData.inn,
+    legalName: businessData.legalName,
+    address: businessData.address,
+  });
+  const latestLicense = businessData?.licenses?.[0];
+  const agreementSigned = latestLicense?.documentStatus === "READY" || !!latestLicense?.pdfUrl;
+
   if (!initialFetchDone) {
     return (
       <div className="flex flex-col items-center justify-center min-h-[60vh] gap-4">
@@ -107,50 +128,62 @@ export default function SubscriptionClient({ prices }: { prices: SubscriptionPri
     );
   }
 
-  const handleStartTrial = async (planSlug: string) => {
+  const followCheckoutResult = (result: CheckoutResult) => {
+    if (!result.success) {
+      toast.error(result.error);
+      return;
+    }
+    if (result.paymentUrl) {
+      window.location.href = result.paymentUrl;
+      return;
+    }
+    if (result.paidUntil) {
+      toast.success(`Оплата прошла. Подписка действует до ${new Date(result.paidUntil).toLocaleDateString("ru-RU", { day: "numeric", month: "long", year: "numeric" })}.`);
+    } else {
+      toast.success(result.message || "Тариф успешно обновлен");
+    }
+    setTimeout(() => window.location.reload(), 1500);
+  };
+
+  /** Plan button: walks the client through the missing steps, keeping the chosen plan. */
+  const handleCheckout = async (planSlug: string, mode: "trial" | "pay_now") => {
     if (!user?.id || !businessData?.id) {
-        toast.error("Сначала завершите регистрацию бизнеса");
-        return;
+      toast.error("Сначала завершите регистрацию бизнеса");
+      return;
     }
+    const chosen = { plan: planSlug, interval: (isYearly ? "yearly" : "monthly") as BillingInterval };
 
-    // 1. Check if profile is complete (INN, Address, Name)
-    if (!isBusinessProfileComplete({
-      inn: businessData.inn,
-      legalName: businessData.legalName,
-      address: businessData.address,
-    })) {
-      toast.error("Перед покупкой заполните ИНН, название компании и адрес");
-      router.push('/dashboard/setup');
+    if (!profileComplete) {
+      toast("Шаг 1 из 3: реквизиты компании");
+      router.push(checkoutHref("/dashboard/setup", chosen));
+      return;
+    }
+    if (!agreementSigned) {
+      toast("Шаг 2 из 3: подпишите лицензионный договор — потом вернём вас к оплате");
+      router.push(checkoutHref("/dashboard/contract", chosen));
       return;
     }
 
-    // 2. Check if Legal Agreement is signed (License generated)
-    const activeLicense = businessData.licenses?.[0];
-    const isAgreementSigned = activeLicense?.documentStatus === "READY" || !!activeLicense?.pdfUrl;
-
-    if (!isAgreementSigned) {
-      toast.error("Для активации подписки необходимо подписать Лицензионный договор");
-      router.push('/dashboard/contract');
-      return;
-    }
-    
-    setLoading(planSlug);
+    setLoading(`${planSlug}:${mode}`);
     try {
-      const result = await startFreeTrial(businessData.id, planSlug, isYearly ? "yearly" : "monthly");
-      if (result.success && result.paymentUrl) {
-        router.push(result.paymentUrl);
-      } else if (result.success) {
-        toast.success(result.message || "Тариф успешно обновлен");
-        // Refresh to see new status
-        router.refresh();
-        // Also manually update local state if possible, or just wait for refresh
-        setTimeout(() => window.location.reload(), 1500);
-      } else if (!result.success) {
-        toast.error(result.error || "Не удалось создать платеж");
-      }
-    } catch (error: unknown) {
-      const message = error instanceof Error ? error.message : "Failed to start trial";
-      toast.error(message);
+      followCheckoutResult(await startFreeTrial(businessData.id, planSlug, chosen.interval, mode));
+    } catch {
+      toast.error("Не удалось создать платеж");
+    } finally {
+      setLoading(null);
+    }
+  };
+
+  const handlePayNow = async () => {
+    if (!businessData?.id) return;
+    if (businessData.cardMask && !confirm(`Списать ${currentPlanPrice} с карты •••• ${businessData.cardMask.slice(-4)} сейчас?`)) {
+      return;
+    }
+    setLoading("pay_now");
+    try {
+      followCheckoutResult(await payNowAction(businessData.id));
+    } catch {
+      toast.error("Не удалось провести оплату");
     } finally {
       setLoading(null);
     }
@@ -224,6 +257,20 @@ export default function SubscriptionClient({ prices }: { prices: SubscriptionPri
   const formatRub = (v: number) =>
     new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 0 }).format(v) + " ₽";
 
+  const isActive = businessData?.subscriptionStatus === "ACTIVE";
+  const inTrial = !!businessData?.trialEndsAt && new Date(businessData.trialEndsAt) > new Date();
+  const showPayNow = !!businessData && canPayNow(businessData) && !businessData.cancelAtPeriodEnd;
+  const monthlyBySlug: Record<string, number> = {
+    business: prices.businessMonthly,
+    content: prices.contentMonthly,
+    "business-pro": prices.businessProMonthly,
+    "business-plus": prices.businessPlusMonthly,
+  };
+  const currentMonthly = monthlyBySlug[businessData?.currentPlanSlug ?? ""] ?? 0;
+  const currentPlanPrice = formatRub(
+    businessData?.billingInterval === "yearly" ? Math.round(currentMonthly * 12 * 0.8) : currentMonthly,
+  );
+
   const PLANS_UI = [
     {
       name: "Бизнес",
@@ -291,6 +338,14 @@ export default function SubscriptionClient({ prices }: { prices: SubscriptionPri
         </Button>
       </div>
 
+      {!isActive && businessData && (
+        <CheckoutSteps
+          current={!profileComplete ? "details" : !agreementSigned ? "contract" : "payment"}
+          done={{ details: profileComplete, contract: agreementSigned }}
+          intent={intent}
+        />
+      )}
+
       {/* Trial Banner / Current Status */}
       <div className="glass-dark border border-white/10 rounded-[2rem] lg:rounded-[3.5rem] p-5 sm:p-8 md:p-10 lg:p-12 relative overflow-hidden backdrop-blur-2xl">
         <div className="absolute -top-24 -right-24 w-64 h-64 bg-neon/10 blur-[100px] rounded-full" />
@@ -304,7 +359,7 @@ export default function SubscriptionClient({ prices }: { prices: SubscriptionPri
                 "text-2xl sm:text-4xl md:text-5xl font-black uppercase tracking-tighter",
                 businessData?.subscriptionStatus === 'ACTIVE' ? 'text-neon' : 'text-white'
               )}>
-                {businessData?.subscriptionStatus === 'ACTIVE' ? 'Активирован' : 'Бесплатно'}
+                {businessData?.subscriptionStatus === 'ACTIVE' ? (inTrial ? 'Пробный период' : 'Активирован') : 'Не подключена'}
               </h3>
             </div>
             {businessData?.subscriptionStatus === 'ACTIVE' && (
@@ -328,8 +383,26 @@ export default function SubscriptionClient({ prices }: { prices: SubscriptionPri
                   : businessData.trialEndsAt && new Date(businessData.trialEndsAt) > new Date()
                     ? `Пробный период активен. Первое списание — ${new Date(businessData.trialEndsAt).toLocaleDateString('ru-RU', { day: 'numeric', month: 'long', year: 'numeric' })}.`
                     : 'Полный доступ к музыкальным каталогам и юридической гарантии.')
-              : 'Выберите тариф для активации 7-дневного пробного периода.'}
+              : 'Выберите тариф: 7 дней бесплатно или оплата сразу.'}
           </p>
+
+          {showPayNow && (
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 rounded-2xl border border-neon/20 bg-neon/5 p-4 sm:p-5">
+              <p className="text-sm text-neutral-300 leading-relaxed max-w-lg">
+                {inTrial
+                  ? `Не хотите ждать конца пробного периода? Оплатите сейчас — подписка будет действовать ${businessData?.billingInterval === "yearly" ? "год" : "месяц"} с сегодняшнего дня.`
+                  : "Карта не привязана, поэтому подписка не продлится сама. Оплатите сейчас, чтобы доступ не прервался."}
+              </p>
+              <Button
+                onClick={handlePayNow}
+                disabled={loading !== null}
+                className="shrink-0 bg-neon text-black font-black uppercase text-[10px] tracking-widest h-11 px-5 rounded-xl gap-2 hover:scale-[1.02] transition-transform"
+              >
+                {loading === "pay_now" ? <Loader2 className="w-4 h-4 animate-spin" /> : <Zap className="w-4 h-4" />}
+                Оплатить сейчас · {currentPlanPrice}
+              </Button>
+            </div>
+          )}
 
           {/* Actions */}
           <div className="flex flex-wrap items-center gap-3">
@@ -439,13 +512,15 @@ export default function SubscriptionClient({ prices }: { prices: SubscriptionPri
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 sm:gap-6 max-w-7xl mx-auto w-full">
         {PLANS_UI.map((tier) => {
           const isCurrent = businessData?.subscriptionStatus === 'ACTIVE' && businessData?.currentPlanSlug === tier.slug;
+          const isChosen = !isActive && intent?.plan === tier.slug;
           return (
-            <div key={tier.slug} className={cn(
+            <div key={tier.slug} ref={isChosen ? chosenPlanRef : undefined} className={cn(
               "glass-dark border rounded-2xl sm:rounded-[2.5rem] flex transition-all duration-500",
               // Mobile: horizontal compact row. Desktop: vertical card
               "flex-row items-center gap-4 p-4 sm:flex-col sm:items-stretch sm:p-6 sm:h-full",
               tier.highlight ? "border-neon/30 bg-neon/5 shadow-[0_0_40px_rgba(92,243,135,0.1)]" : tier.popular ? "border-neon/20" : "border-white/5 hover:border-white/10",
-              isCurrent && "ring-2 ring-neon/20"
+              isCurrent && "ring-2 ring-neon/20",
+              isChosen && "ring-2 ring-neon border-neon/50"
             )}>
               {/* Icon - mobile: small, desktop: centered */}
               <div className={cn(
@@ -460,7 +535,8 @@ export default function SubscriptionClient({ prices }: { prices: SubscriptionPri
               <div className="flex-1 min-w-0 sm:text-center sm:mb-6 sm:space-y-3">
                 <div className="flex items-center gap-2 sm:flex-col sm:gap-0">
                   <h4 className="text-lg sm:text-2xl font-black uppercase tracking-tight truncate">{tier.name}</h4>
-                  {(tier.popular || tier.highlight) && <span className="text-[8px] font-black uppercase tracking-widest bg-neon/20 text-neon px-2 py-0.5 rounded-full border border-neon/30 sm:mt-1">{tier.highlight ? "Рекомендуем" : "Популярный"}</span>}
+                  {isChosen && <span className="text-[8px] font-black uppercase tracking-widest bg-neon text-black px-2 py-0.5 rounded-full sm:mt-1">Ваш выбор</span>}
+                  {!isChosen && (tier.popular || tier.highlight) && <span className="text-[8px] font-black uppercase tracking-widest bg-neon/20 text-neon px-2 py-0.5 rounded-full border border-neon/30 sm:mt-1">{tier.highlight ? "Рекомендуем" : "Популярный"}</span>}
                 </div>
                 <p className="text-neutral-500 text-[10px] font-bold uppercase tracking-widest hidden sm:block">{tier.description}</p>
                 <div className="flex items-baseline gap-1 sm:justify-center sm:pt-2">
@@ -471,9 +547,10 @@ export default function SubscriptionClient({ prices }: { prices: SubscriptionPri
                 <p className="text-neutral-400 text-[9px] sm:text-[10px] font-bold uppercase tracking-widest hidden sm:block">TTS: {tier.ttsMonthlyLimit} генераций / мес</p>
               </div>
 
-              {/* Button */}
+              {/* Buttons */}
+              {isActive ? (
               <Button 
-                onClick={() => handleStartTrial(tier.slug)}
+                onClick={() => handleCheckout(tier.slug, "trial")}
                 disabled={loading !== null || isCurrent}
                 className={cn(
                   "shrink-0 font-black uppercase tracking-widest text-[10px] transition-all duration-300",
@@ -487,8 +564,27 @@ export default function SubscriptionClient({ prices }: { prices: SubscriptionPri
                   ? "Текущий" 
                   : businessData?.subscriptionStatus === 'ACTIVE'
                   ? (tier.priceValue > (PLANS_UI.find(p => p.slug === businessData?.currentPlanSlug)?.priceValue || 0) ? "Улучшить" : "Понизить")
-                  : loading === tier.slug ? "..." : "Активировать"}
+                  : loading === `${tier.slug}:trial` ? "..." : "Активировать"}
               </Button>
+              ) : (
+                <div className="shrink-0 flex flex-col gap-2 sm:w-full sm:mt-auto">
+                  <Button
+                    onClick={() => handleCheckout(tier.slug, "trial")}
+                    disabled={loading !== null}
+                    className="font-black uppercase tracking-widest text-[10px] h-10 px-4 rounded-xl sm:h-12 sm:rounded-2xl sm:w-full bg-neon text-black shadow-[0_0_20px_rgba(92,243,135,0.2)] hover:shadow-[0_0_30px_rgba(92,243,135,0.4)] hover:scale-[1.02] transition-all duration-300"
+                  >
+                    {loading === `${tier.slug}:trial` ? <Loader2 className="w-4 h-4 animate-spin" /> : "7 дней бесплатно"}
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    onClick={() => handleCheckout(tier.slug, "pay_now")}
+                    disabled={loading !== null}
+                    className="font-black uppercase tracking-widest text-[10px] h-9 px-4 rounded-xl sm:h-11 sm:rounded-2xl sm:w-full border border-white/15 text-neutral-200 hover:bg-white/5 hover:text-white"
+                  >
+                    {loading === `${tier.slug}:pay_now` ? <Loader2 className="w-4 h-4 animate-spin" /> : "Оплатить сразу"}
+                  </Button>
+                </div>
+              )}
             </div>
           );
         })}
@@ -501,8 +597,8 @@ export default function SubscriptionClient({ prices }: { prices: SubscriptionPri
               <CreditCard className="text-neon w-6 h-6 sm:w-7 sm:h-7" />
            </div>
            <div className="space-y-2 sm:space-y-4">
-              <h4 className="text-lg sm:text-3xl font-black uppercase tracking-tight leading-tight">Безопасная верификация</h4>
-              <p className="text-neutral-400 font-medium text-xs sm:text-base leading-relaxed">Мы спишем и вернем 1 ₽ для проверки карты. Плата начнется через 7 дней.</p>
+              <h4 className="text-lg sm:text-3xl font-black uppercase tracking-tight leading-tight">Два способа начать</h4>
+              <p className="text-neutral-400 font-medium text-xs sm:text-base leading-relaxed">7 дней бесплатно: спишем и вернём 1 ₽ для проверки карты, оплата — через 7 дней. Или оплатите сразу и пропустите пробный период — оплатить можно и в любой момент пробного периода.</p>
            </div>
         </div>
         <div className="glass-dark border border-white/10 p-6 sm:p-10 rounded-2xl sm:rounded-[2.5rem] flex items-start gap-4 sm:flex-col sm:gap-0 sm:space-y-6">

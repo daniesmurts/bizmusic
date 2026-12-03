@@ -17,8 +17,15 @@ import {
   ShieldCheck,
   RefreshCcw,
   AlertTriangle,
+  ArrowRight,
+  ChevronDown,
+  Pencil,
 } from "lucide-react";
 import { useState, useEffect } from "react";
+import { useRouter } from "next/navigation";
+import { CheckoutSteps, useCheckoutIntent } from "@/components/dashboard/CheckoutSteps";
+import { checkoutHref } from "@/lib/payments/checkout";
+import { PLANS } from "@/lib/payments/plans";
 import { LocationInput } from "@/components/LocationInput";
 import { getBusinessDetailsAction } from "@/lib/actions/dashboard";
 import { submitContractAction, retryLicenseGenerationAction } from "@/lib/actions/licenses";
@@ -44,8 +51,12 @@ interface AcceptanceEvent {
 
 export default function ContractPage() {
   const queryClient = useQueryClient();
+  const router = useRouter();
+  const intent = useCheckoutIntent();
   const [loading, setLoading] = useState(false);
   const [success, setSuccess] = useState(false);
+  const [editingCompany, setEditingCompany] = useState(false);
+  const [showBank, setShowBank] = useState(false);
 
   // Form State
   const [businessType, setBusinessType] = useState("ip");
@@ -70,6 +81,7 @@ export default function ContractPage() {
 
   // Lock the form once any license record exists — prevents multi-company abuse
   const isLocked = success || !!existingLicense;
+
 
   // Fetch initial business data using React Query for better resilience
   const { data: businessData, isLoading: initialLoading } = useQuery({
@@ -96,6 +108,18 @@ export default function ContractPage() {
     },
     retry: 1,
   });
+
+  const subscribed = businessData?.subscriptionStatus === "ACTIVE";
+  // Details from the setup step: shown as a summary instead of a second form.
+  const savedProfileComplete = !!(businessData?.legalName && businessData?.inn && businessData?.address);
+  const showCompanySummary = savedProfileComplete && !isLocked && !editingCompany;
+  const signedPdfUrl = existingLicense?.pdfUrl || null;
+  const nextHref = subscribed ? "/dashboard" : checkoutHref("/dashboard/subscription", intent);
+  const nextLabel = subscribed
+    ? "Перейти в кабинет"
+    : intent
+      ? `Перейти к оплате — ${PLANS[intent.plan]?.name ?? "тариф"}`
+      : "Выбрать тариф";
 
   useEffect(() => {
     if (businessData) {
@@ -169,8 +193,14 @@ export default function ContractPage() {
         setSuccess(true);
         // Invalidate and refetch
         queryClient.invalidateQueries({ queryKey: ["business-details"] });
-        
-        toast.success("Лицензия успешно сформирована и подписана!");
+
+        if (intent && !subscribed) {
+          // Continue to what the client came for: paying for the chosen plan.
+          toast.success("Договор подписан. Осталось выбрать способ оплаты.");
+          router.push(checkoutHref("/dashboard/subscription", intent));
+        } else {
+          toast.success("Лицензия успешно сформирована и подписана!");
+        }
       } else {
         toast.error('error' in result ? result.error : "Ошибка при генерации лицензии");
       }
@@ -228,6 +258,43 @@ export default function ContractPage() {
         </div>
       </div>
 
+      {!subscribed && (
+        <CheckoutSteps current={success ? "payment" : "contract"} done={{ details: savedProfileComplete, contract: success }} intent={intent} />
+      )}
+
+      {success && (
+        <div className="glass-dark border border-neon/30 bg-neon/5 rounded-[2rem] p-6 sm:p-8 flex flex-col sm:flex-row sm:items-center justify-between gap-5">
+          <div className="flex items-start gap-4">
+            <div className="w-12 h-12 shrink-0 bg-neon rounded-xl flex items-center justify-center">
+              <ShieldCheck className="w-6 h-6 text-black" />
+            </div>
+            <div className="space-y-1">
+              <h3 className="text-xl font-black uppercase tracking-tight text-white">Договор подписан</h3>
+              <p className="text-sm text-neutral-400">
+                {subscribed
+                  ? "Подписка активна — музыка доступна в кабинете."
+                  : "Следующий шаг — выбрать, как начать: 7 дней бесплатно или оплата сразу."}
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-col sm:flex-row gap-3 shrink-0">
+            {signedPdfUrl && (
+              <Button asChild variant="ghost" className="border border-white/10 hover:bg-white/5 text-xs font-black uppercase tracking-widest h-12 px-5 rounded-xl gap-2">
+                <a href={signedPdfUrl} target="_blank" rel="noopener noreferrer">
+                  <Download className="w-4 h-4" /> PDF
+                </a>
+              </Button>
+            )}
+            <Button
+              onClick={() => router.push(nextHref)}
+              className="bg-neon text-black font-black uppercase text-xs tracking-widest h-12 px-6 rounded-xl gap-2 hover:scale-[1.02] transition-transform"
+            >
+              {nextLabel} <ArrowRight className="w-4 h-4" />
+            </Button>
+          </div>
+        </div>
+      )}
+
       {/* Main Form Section */}
       <div className="glass-dark border border-white/10 rounded-[3rem] p-10 space-y-12 shadow-2xl shadow-neon/5">
         <div className="flex items-center gap-4 border-b border-white/5 pb-6">
@@ -270,6 +337,43 @@ export default function ContractPage() {
               </select>
             </div>
 
+            {showCompanySummary ? (
+              <>
+                <div className="rounded-xl border border-white/10 bg-neutral-900/50 p-5 space-y-3">
+                  <div className="flex items-start justify-between gap-4">
+                    <div className="space-y-1 min-w-0">
+                      <p className="text-[10px] font-black uppercase tracking-widest text-neutral-500">Из шага «Реквизиты»</p>
+                      <p className="text-white font-bold break-words">{legalName}</p>
+                    </div>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      onClick={() => setEditingCompany(true)}
+                      className="shrink-0 text-neon hover:text-white text-[10px] font-black uppercase tracking-widest gap-1.5 h-8 px-2"
+                    >
+                      <Pencil className="w-3.5 h-3.5" /> Изменить
+                    </Button>
+                  </div>
+                  <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
+                    <dt className="text-neutral-500">ИНН</dt>
+                    <dd className="text-neutral-200 tabular-nums">{inn}</dd>
+                    <dt className="text-neutral-500">Адрес</dt>
+                    <dd className="text-neutral-200 break-words">{regAddress}</dd>
+                  </dl>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div className="space-y-4">
+                    <Label className="text-[10px] font-black uppercase tracking-widest text-neutral-500 px-1">ОГРН <span className="normal-case tracking-normal font-bold">(необязательно)</span></Label>
+                    <Input value={ogrn} onChange={(e) => setOgrn(e.target.value)} placeholder="13-15 цифр" className="bg-neutral-900/50 border-white/10 rounded-xl px-4 py-6 text-white h-14 tabular-nums tracking-[0.05em]" />
+                  </div>
+                  <div className="space-y-4">
+                    <Label className="text-[10px] font-black uppercase tracking-widest text-neutral-500 px-1">КПП <span className="normal-case tracking-normal font-bold">(для ООО)</span></Label>
+                    <Input value={kpp} onChange={(e) => setKpp(e.target.value)} placeholder="9 цифр" className="bg-neutral-900/50 border-white/10 rounded-xl px-4 py-6 text-white h-14 tabular-nums tracking-[0.05em]" />
+                  </div>
+                </div>
+              </>
+            ) : (
+              <>
             <div className="space-y-4">
               <Label className="text-[10px] font-black uppercase tracking-widest text-neutral-500 px-1">ФИО / Название организации</Label>
               <Input 
@@ -318,6 +422,8 @@ export default function ContractPage() {
               <Label className="text-[10px] font-black uppercase tracking-widest text-neutral-500 px-1">Адрес регистрации</Label>
               <LocationInput value={regAddress} onChange={setRegAddress} placeholder="Юридический адрес" disabled={isLocked} />
             </div>
+              </>
+            )}
             
             <div className="space-y-4">
               <Label className="text-[10px] font-black uppercase tracking-widest text-neutral-500 px-1">Контактное лицо</Label>
@@ -332,10 +438,20 @@ export default function ContractPage() {
           </div>
 
           <div className="space-y-8">
-            <div className="flex items-center gap-3 border-b border-white/5 pb-4 mb-2">
+            <button
+              type="button"
+              onClick={() => setShowBank((v) => !v)}
+              aria-expanded={showBank}
+              className="w-full flex items-center gap-3 border-b border-white/5 pb-4 mb-2 text-left"
+            >
                <Landmark className="w-4 h-4 text-neutral-500" />
-               <h4 className="text-xs font-black uppercase tracking-widest text-neutral-400">Банковские реквизиты</h4>
-            </div>
+               <h4 className="flex-1 text-xs font-black uppercase tracking-widest text-neutral-400">
+                 Банковские реквизиты <span className="normal-case tracking-normal font-bold text-neutral-500">(необязательно)</span>
+               </h4>
+               <ChevronDown className={`w-4 h-4 text-neutral-500 transition-transform ${showBank ? "rotate-180" : ""}`} />
+            </button>
+
+            {showBank && (<>
 
             <div className="space-y-4">
               <Label className="text-[10px] font-black uppercase tracking-widest text-neutral-500 px-1">Название банка</Label>
@@ -362,6 +478,7 @@ export default function ContractPage() {
               <Label className="text-[10px] font-black uppercase tracking-widest text-neutral-500 px-1">Корр. счет</Label>
               <Input value={corrAccount} disabled={isLocked} onChange={(e) => setCorrAccount(e.target.value)} placeholder="20 цифр" className="bg-neutral-900/50 border-white/10 rounded-xl px-4 py-6 text-white h-14 disabled:opacity-50 tabular-nums tracking-[0.05em]" />
             </div>
+            </>)}
           </div>
         </div>
 
@@ -479,7 +596,7 @@ export default function ContractPage() {
                 {existingLicense.documentStatus === "FAILED" ? (
                   <>
                     <p className="text-xs text-red-400 font-semibold bg-red-500/10 border border-red-500/20 rounded-xl px-4 py-3">
-                      {existingLicense.generationError || "Не удалось сформировать документ"}
+                      Не удалось сформировать документ. Нажмите «Повторить генерацию» или напишите в поддержку.
                     </p>
                     <Button
                       variant="ghost"

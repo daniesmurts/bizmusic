@@ -8,7 +8,10 @@ import { and, eq, inArray, notInArray, sql } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { sendEmail } from "@/lib/email";
 import { subscriptionActivatedTemplate } from "@/lib/emails/templates";
-import { generateLicenseAction } from "@/lib/actions/licenses";
+import { activationDates, parseCheckoutMode } from "@/lib/payments/checkout";
+import { getPlanBySlug } from "@/lib/payments/plans";
+import { formatPriceRub } from "@/lib/pricing";
+import { generateLicenseForBusiness } from "@/lib/license-documents";
 import { grantPlatformAnnouncementToBusiness } from "@/lib/actions/platform-announcements";
 import { validateBusinessLegalData } from "@/lib/validation/business";
 import { buildRateLimitHeaders, checkRateLimit, getRequestIp } from "@/lib/middleware/rate-limit";
@@ -324,13 +327,18 @@ export async function POST(req: Request) {
         return new NextResponse("OK");
       }
 
-      const trialDurationDays = 7;
-      const trialEndsAt = new Date();
-      trialEndsAt.setDate(trialEndsAt.getDate() + trialDurationDays);
-
       const metadata = payment.metadata ?? {};
       const planSlug = typeof metadata.planSlug === "string" ? metadata.planSlug : payment.business.currentPlanSlug;
       const interval = metadata.interval === "yearly" ? "yearly" : "monthly";
+      const mode = parseCheckoutMode(metadata.mode);
+
+      // A trial ended early is charged and activated by payNowAction itself.
+      if (mode === "end_trial") {
+        return new NextResponse("OK");
+      }
+
+      const now = new Date();
+      const { trialEndsAt, periodEnd } = activationDates(mode, interval, now);
 
       const legalValidation = validateBusinessLegalData(
         {
@@ -341,8 +349,7 @@ export async function POST(req: Request) {
         { requireAll: true }
       );
 
-      // Activate subscription and save plan info (moved from startFreeTrial)
-      const now = new Date();
+      // Activate the subscription: a 7-day trial, or a paid period starting today.
       await db.update(businesses)
         .set({
           rebillId: RebillId || undefined,
@@ -350,17 +357,17 @@ export async function POST(req: Request) {
           cardExpiry: ExpDate || undefined,
           currentPlanSlug: planSlug,
           billingInterval: interval,
-          trialEndsAt: trialEndsAt,
-          subscriptionExpiresAt: trialEndsAt,
+          trialEndsAt,
+          subscriptionExpiresAt: periodEnd,
           subscriptionStatus: "ACTIVE",
           cancelAtPeriodEnd: false,
-          // Initialize usage counters for the trial period
+          // Usage counters for the first period
           ttsMonthlyUsed: 0,
           ttsMonthlyPeriodStart: now,
-          ttsMonthlyPeriodEnd: trialEndsAt,
+          ttsMonthlyPeriodEnd: periodEnd,
           aiMonthlyUsed: 0,
           aiMonthlyPeriodStart: now,
-          aiMonthlyPeriodEnd: trialEndsAt,
+          aiMonthlyPeriodEnd: periodEnd,
           updatedAt: now,
         })
         .where(eq(businesses.id, payment.businessId));
@@ -375,7 +382,7 @@ export async function POST(req: Request) {
         });
 
         if (!latestLicense && legalValidation.isValid) {
-          const generationResult = await generateLicenseAction(payment.businessId);
+          const generationResult = await generateLicenseForBusiness(payment.businessId);
           if (!generationResult.success) {
             console.error("[Webhook] License generation failed:", generationResult.error);
           } else {
@@ -395,12 +402,17 @@ export async function POST(req: Request) {
       // Send activation email — fire-and-forget so T-Bank gets a fast 200 OK
       db.query.users.findFirst({ where: eq(users.id, payment.business.userId) }).then((user) => {
         if (!user?.email) return;
-        const trialEndFormatted = trialEndsAt.toLocaleDateString("ru-RU", {
-          day: "numeric",
-          month: "long",
-          year: "numeric",
-        });
-        return sendEmail({ to: user.email, ...subscriptionActivatedTemplate({ trialEndsAt: trialEndFormatted, licenseUrl: generatedLicenseUrl }) });
+        const formatDate = (d: Date) => d.toLocaleDateString("ru-RU", { day: "numeric", month: "long", year: "numeric" });
+        const template = trialEndsAt
+          ? subscriptionActivatedTemplate({ kind: "trial", trialEndsAt: formatDate(trialEndsAt), licenseUrl: generatedLicenseUrl })
+          : subscriptionActivatedTemplate({
+              kind: "paid",
+              planName: getPlanBySlug(planSlug ?? "")?.name ?? "—",
+              amount: formatPriceRub(payment.amount / 100),
+              paidUntil: formatDate(periodEnd),
+              licenseUrl: generatedLicenseUrl,
+            });
+        return sendEmail({ to: user.email, ...template });
       }).catch((emailError) => {
         console.error("[Webhook] Failed to send activation email:", emailError);
       });

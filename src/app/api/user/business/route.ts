@@ -29,6 +29,7 @@ export async function GET() {
         subscriptionExpiresAt: true,
         trialEndsAt: true,
         currentPlanSlug: true,
+        billingInterval: true,
         cancelAtPeriodEnd: true,
         cardMask: true,
         cardExpiry: true,
