@@ -1,3 +1,5 @@
+> **Исторический документ.** Это промпт-задание, по которому функция была построена, когда проект работал на Supabase, Clerk и Resend. Сейчас используются Yandex Managed PostgreSQL + Drizzle, собственная аутентификация и UniSender Go — актуальное описание в `README.md` и `docs/email-setup.md`.
+
 You are extending the BizMuzik (bizmuzik.ru) Next.js + Supabase platform with a 
 lightweight Sales CRM for managing a team of commission-based sales agents.
 

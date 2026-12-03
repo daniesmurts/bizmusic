@@ -83,5 +83,5 @@ Admin Users: Manage other admins (if you hire staff later).
 2FA Enforcement: Mandatory for all admin accounts.
 Role-Based Access Control (RBAC): Super Admin vs. Support Agent vs. Content Manager.
 Global Announcements: Push notifications to all client PWAs (e.g., "Maintenance on Sunday").
-Data Residency Check: Automated scan to ensure no PII is in Supabase/Foreign DBs.
+Data Residency Check: Automated scan to ensure no PII leaves Russian infrastructure (e.g. into DeepSeek prompts or other foreign services).
 💳 T-Bank Payment Integration Specs

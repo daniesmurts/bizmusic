@@ -1,124 +1,113 @@
 # Auth Test Checklist
 
-Manual smoke test for the Clerk auth flow. Walk through this before deploying changes that touch auth, middleware, or `getAuthUser()`. Takes ~10 min.
+Ручная проверка собственной аутентификации (подписанная cookie `bm_session`,
+код в `src/lib/auth/*`, `src/lib/actions/auth.ts`, роутинг в `src/proxy.ts`).
+Проходить перед деплоем изменений, затрагивающих вход, `proxy.ts` или `getAuthUser()`. ~15 минут.
 
-Run in an **incognito window** so cached Clerk client state doesn't hide bugs.
+Работать в **окне инкогнито**, чтобы старые cookie не скрывали ошибки.
 
-## Setup
+## Подготовка
 
-- [ ] DevTools → Console open the whole time. Any red error = investigate.
-- [ ] DevTools → Network → check no requests are `blocked:csp` after page load.
-- [ ] Have test accounts ready for each role:
-  - Business owner: `daniel@boadtech.com`
-  - Admin: (whichever DB user has `role = 'ADMIN'`)
-  - Partner: (whichever DB user has `role = 'PARTNER'`)
-  - Staff: (whichever DB user has `role = 'STAFF'`)
-
----
-
-## 1. Public pages (unauthenticated)
-
-- [ ] `/` loads, Navbar shows **Войти / Регистрация** buttons (no loading circle stuck).
-- [ ] `/products`, `/pricing`, `/about`, `/blog` all load.
-- [ ] `/login`, `/register`, `/forgot-password` all load.
-- [ ] Visiting `/dashboard` redirects to `/login`.
-- [ ] Visiting `/admin` redirects to `/login`.
-
-## 2. Login — happy path (existing migrated user)
-
-- [ ] Go to `/login`, enter email + correct password, click **Войти**.
-- [ ] Lands on `/dashboard` **on the first try** (no manual refresh needed).
-- [ ] Navbar now shows the user avatar/profile button.
-- [ ] **Check DB:** `SELECT "clerkId" FROM users WHERE email = '...'` — should now be populated (self-healed on first request).
-
-## 3. Login — error states
-
-- [ ] Wrong password → red error contains a clickable **Сбросьте пароль** link going to `/forgot-password`.
-- [ ] Non-existent email → "Пользователь с таким email не найден."
-- [ ] Pwned password (`123456` or similar) → reset-password link in error.
-- [ ] If `needs_second_factor` triggers → code entry screen appears, code from email works.
-
-## 4. Registration
-
-- [ ] `/register` → fill all fields, accept terms, submit.
-- [ ] Either lands on `/dashboard` directly, OR shows "check your email" screen if email verification enforced.
-- [ ] Duplicate email → "Пользователь с таким email уже зарегистрирован."
-
-## 5. Forgot password / reset
-
-- [ ] `/forgot-password` → enter email → "check your email" confirmation.
-- [ ] Email arrives within ~1 min with a 6-digit code.
-- [ ] `/reset-password` → enter code + new password (8+ chars, not breached) → success → redirects to dashboard, signed in.
-- [ ] Old password no longer works on `/login`.
-
-## 6. Role-based access — Business owner
-
-Signed in as a `BUSINESS_OWNER`:
-- [ ] `/dashboard` loads with full sidebar (Обзор, Плеер, Анонсы, etc.).
-- [ ] Can navigate to all dashboard subpages without redirects.
-- [ ] `/admin` → redirects to `/dashboard` (not allowed).
-- [ ] `/dashboard/affiliate` accessible (visible to non-partners too).
-
-## 7. Role-based access — Admin
-
-Signed in as `ADMIN` (requires `metadata.role = "ADMIN"` in Clerk publicMetadata AND session token claim wired up):
-- [ ] `/admin` loads.
-- [ ] Admin sidebar appears.
-- [ ] `/admin/content`, `/admin/users`, etc. all accessible.
-- [ ] No silent redirects to `/dashboard`.
-
-## 8. Role-based access — Partner
-
-Signed in as `PARTNER`:
-- [ ] Lands on `/dashboard/affiliate`, not `/dashboard`.
-- [ ] Sidebar shows only: Кабинет партнёра, Мои лиды, Мои скрипты, Гайды.
-- [ ] `/dashboard` (overview) → redirects to `/dashboard/affiliate`.
-- [ ] `/dashboard/player`, `/dashboard/subscription` → redirect to `/dashboard/affiliate`.
-- [ ] `/admin` → redirects to `/dashboard` → then to `/dashboard/affiliate`.
-
-## 9. Role-based access — Staff (branch manager)
-
-Signed in as `STAFF`:
-- [ ] Lands on `/dashboard/player`.
-- [ ] Can access `/dashboard/announcements`.
-- [ ] `/dashboard` (overview) → redirects to `/dashboard/player`.
-- [ ] `/dashboard/subscription`, `/dashboard/branches` → redirected away.
-
-## 10. Sign out
-
-- [ ] Click sign-out button (Navbar or sidebar).
-- [ ] Lands on `/`.
-- [ ] Navbar shows Войти/Регистрация again.
-- [ ] Visiting `/dashboard` redirects to `/login`.
-- [ ] Browser cookies `__session`, `__client_uat` should be cleared.
-
-## 11. Webhook (production only — skip locally)
-
-After creating a brand-new user in production via Clerk dashboard:
-- [ ] Within ~5 sec, a row appears in the `users` table with the new `clerkId`.
-- [ ] Clerk Dashboard → Webhooks → endpoint shows the event with `200 OK`.
-
-Deleting a user in Clerk:
-- [ ] The DB row's `clerkId` is cleared (but row is kept — historical data preserved).
-
-## 12. Server actions still work
-
-Run one action of each type while signed in to confirm `getAuthUser()` resolves correctly:
-- [ ] Create something (e.g. add an announcement) → success.
-- [ ] Read something (load a page that does a server-side DB fetch).
-- [ ] Update something (edit a profile field).
-- [ ] An admin-only action while signed in as non-admin → "Forbidden" error, no crash.
+- [ ] DevTools → Console открыта всё время. Любая красная ошибка — разбираться.
+- [ ] DevTools → Network: после загрузки страниц нет запросов `blocked:csp`.
+- [ ] Тестовые аккаунты для каждой роли (создаются с уже подтверждённым email):
+  - Владелец бизнеса: `npm run create-user -- client@example.ru`
+  - Админ: `npm run create-admin -- admin@bizmuzik.ru`
+  - Партнёр: пользователь с `role = 'PARTNER'`
+  - Сотрудник (STAFF): приглашается владельцем со страницы филиалов (см. раздел 9)
+- [ ] Ящик, куда реально приходят письма (UniSender Go), — для регистрации и сброса пароля.
 
 ---
 
-## Red flags during testing
+## 1. Публичные страницы (без входа)
 
-If you see any of these, **don't deploy**:
+- [ ] `/`, `/products`, `/pricing`, `/about`, `/blog` загружаются, в шапке **Войти / Регистрация**.
+- [ ] `/login`, `/register`, `/forgot-password` загружаются.
+- [ ] `/dashboard` → редирект на `/login?next=/dashboard`.
+- [ ] `/admin` → редирект на `/login?next=/admin`.
 
-- `blocked:csp` in Network for any internal asset
-- Console error referencing `clerk.accounts.dev` or `*.clerk.bizmuzik.ru` failing to load
-- Loading circle in Navbar never resolves
-- "needs additional verification" / `needs_second_factor` with no UI to handle it
-- Dashboard loads but data is empty/error (likely `getAuthUser()` returning null)
-- Admin user can't reach `/admin` (session token claim not configured)
-- Anyone can reach `/admin` regardless of role (middleware broken)
+## 2. Регистрация и подтверждение email
+
+- [ ] `/register` → заполнить поля, принять условия, отправить → экран «проверьте почту».
+- [ ] Без галочки условий → «Пожалуйста, примите условия использования…».
+- [ ] Пароль короче 8 символов → ошибка про минимальную длину.
+- [ ] Повторный email → «Пользователь с таким email уже зарегистрирован.»
+- [ ] Письмо со ссылкой подтверждения приходит в течение ~1 минуты; ссылка действует 24 часа.
+- [ ] Вход **до** подтверждения → «Подтвердите email…» и кнопка **Отправить письмо ещё раз**.
+- [ ] После перехода по ссылке — вход работает.
+- [ ] **Проверка в БД:** у пользователя заполнены `termsAcceptedAt` и запись в `legal_acceptance_events`.
+- [ ] Регистрация по реферальной ссылке (`/r/<код>`) → у пользователя заполнен `referralCodeUsed`.
+
+## 3. Вход
+
+- [ ] Верные email и пароль → сразу `/dashboard` (без ручного обновления), в шапке профиль.
+- [ ] Неверный пароль или несуществующий email → одинаковое «Неверный email или пароль.» и ссылка **Сбросьте пароль**.
+- [ ] 10 неудачных попыток для одного email → «Слишком много попыток входа. Попробуйте через 15 минут.»
+- [ ] Отключённый аккаунт → «Аккаунт отключён…».
+- [ ] Открыть `/login`, будучи уже в системе → редирект в кабинет.
+
+## 4. Сброс пароля
+
+- [ ] `/forgot-password` → ввести email → «проверьте почту».
+- [ ] Приходит письмо с 6-значным кодом; код действует 15 минут.
+- [ ] Ввод кода и нового пароля на той же странице → успешный вход.
+- [ ] Неверный код → «Код устарел или неверен. Запросите новый.»; после нескольких неверных — «Слишком много неверных попыток…».
+- [ ] Старый пароль больше не подходит.
+- [ ] Сессия в другом браузере после сброса разлогинена (`sessionVersion` увеличен).
+- [ ] Старая ссылка `/reset-password` → редирект на `/forgot-password`.
+
+## 5. Владелец бизнеса
+
+Под `BUSINESS_OWNER`:
+- [ ] `/dashboard` загружается с полным меню (Обзор, Плеер, Анонсы и т.д.).
+- [ ] Все подстраницы дашборда открываются без редиректов.
+- [ ] `/admin` → редирект на `/dashboard`.
+- [ ] `/dashboard/affiliate` доступен.
+
+## 6. Админ
+
+Под `ADMIN` (роль берётся из `users.role`, ничего настраивать не нужно):
+- [ ] `/admin` загружается, видно меню админки.
+- [ ] `/admin/content`, `/admin/clients`, `/admin/analytics` и др. открываются.
+- [ ] Нет тихих редиректов на `/dashboard`.
+
+## 7. Партнёр
+
+Под `PARTNER`:
+- [ ] После входа — `/dashboard/affiliate`, а не `/dashboard`.
+- [ ] В меню только: Кабинет партнёра, Мои лиды, Мои скрипты, Гайды.
+- [ ] `/dashboard`, `/dashboard/player`, `/dashboard/subscription` → редирект на `/dashboard/affiliate`.
+- [ ] `/admin` → редирект в кабинет партнёра.
+
+## 8. Выход
+
+- [ ] Кнопка выхода (шапка или меню) → главная, в шапке снова Войти/Регистрация.
+- [ ] Cookie `bm_session` удалена.
+- [ ] `/dashboard` → редирект на `/login`.
+
+## 9. Сотрудник (STAFF) и приглашения
+
+- [ ] Владелец приглашает менеджера филиала по email → приходит письмо со ссылкой `/accept-invite` (действует 7 дней).
+- [ ] По ссылке задать пароль → вход, попадание на `/dashboard/player`.
+- [ ] Доступны `/dashboard/announcements`; `/dashboard` (обзор), `/dashboard/subscription`, `/dashboard/branches` → редирект.
+- [ ] Владелец удаляет менеджера → у сотрудника сессия сразу перестаёт работать.
+- [ ] Повторное использование ссылки приглашения → «Приглашение недействительно или устарело…».
+
+## 10. Server Actions
+
+Под вошедшим пользователем убедиться, что `getAuthUser()` работает:
+- [ ] Создание (например, добавить анонс) → успех.
+- [ ] Чтение (страница с серверной загрузкой из БД).
+- [ ] Изменение (поле профиля).
+- [ ] Админское действие под не-админом → ошибка «Forbidden», без падения страницы.
+
+---
+
+## Красные флаги — не деплоить
+
+- `blocked:csp` в Network для внутренних ресурсов.
+- Письма подтверждения или сброса не приходят (проверить `UNISENDER_GO_API_KEY`, `EMAIL_FROM` и верификацию домена в UniSender Go).
+- Дашборд открывается, но данные пустые или с ошибкой (скорее всего `getAuthUser()` вернул `null`).
+- Админ не может открыть `/admin`.
+- Кто угодно может открыть `/admin` (сломан `proxy.ts`).
+- После смены `AUTH_SECRET` все пользователи разлогинены — это ожидаемо, но не делать этого без причины.

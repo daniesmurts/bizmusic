@@ -19,15 +19,15 @@ The core value proposition is **100% Legal Compliance** (exempt from RAO/VOIS fe
 -   **State Management:** Zustand (lightweight) + React Query (server state).
 
 ### Backend & Infrastructure
- Supabase (PostgreSQL, Storage, Auth) — *Temporary for concept validation.*
--   **Hosting:** Yandex Cloud (Serverless)
--   **Database:** PostgreSQL (via Drizzle ORM).
--   **Storage:** S3-compatible (Yandex Object Storage or Supabase Storage).
--   **Auth:** Supabase Auth
--   **Payments:** Tbank.
+-   **Hosting:** Yandex Cloud Serverless Containers (container `bizmuzik`), runtime secrets in Lockbox.
+-   **Database:** Yandex Managed PostgreSQL (via Drizzle ORM), TLS pinned to the Yandex CA in code.
+-   **Storage:** Yandex Object Storage, private bucket, presigned URLs (`/api/media/<key>` for stable links).
+-   **Auth:** Own signed-cookie sessions (`src/lib/auth/*`, routing in `src/proxy.ts`). Supabase and Clerk were removed in Nov 2026.
+-   **Email:** UniSender Go (outbound), Mailgun (inbound CRM replies).
+-   **Payments:** T-Bank (`src/lib/payments/tbank.ts`).
 
 ### AI & Future Features
--   **LLM:** YandexGPT (via Yandex Cloud AI) for playlist generation (ensures data stays in Russia).
+-   **LLM:** DeepSeek for AI assists today (`src/lib/deepseek-ai.ts`, servers outside RF: never send PII). YandexGPT is the option if prompts must stay in Russia.
 -   **Analytics:** Custom aggregation in PostgreSQL (avoid foreign analytics tools like Google Analytics for user data).
 
 ## 🔒 Security & Compliance Best Practices

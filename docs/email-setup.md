@@ -1,53 +1,57 @@
-# 📧 Email System Setup Guide (Mailgun + Resend)
+# 📧 Настройка почты (UniSender Go + Mailgun)
 
-This guide outlines the steps required to configure DNS and Mailgun for the BizMuzik CRM email system.
+- **Исходящие** письма (подтверждение email, коды сброса пароля, приглашения,
+  лицензии, письма из CRM) отправляются через **UniSender Go** — российский
+  провайдер, персональные данные остаются в РФ. Код: `src/lib/email.ts`.
+- **Входящие** ответы на письма из CRM принимает **Mailgun** на поддомене
+  `mg.bizmuzik.ru` и пересылает в `/api/email/inbound`.
 
-## 1. Domain Configuration (DNS)
+## 1. Исходящие (UniSender Go)
 
-We use **Resend** for outbound emails and **Mailgun** for inbound replies.
+1. В UniSender Go добавить и подтвердить домен `bizmuzik.ru`.
+2. Добавить в DNS записи SPF и DKIM из кабинета UniSender Go (и DMARC, если ещё нет).
+3. Создать API-ключ и записать его в `UNISENDER_GO_API_KEY`.
+4. Если аккаунт находится на `go2.unisender.ru`, указать
+   `UNISENDER_GO_API_URL=https://go2.unisender.ru/ru/transactional/api/v1/email/send.json`.
 
-### Outbound (Resend)
-Ensure your domain `bizmuzik.ru` is verified in Resend.
-1. Add the SPF, DKIM, and DMARC records provided in the Resend Dashboard.
-2. Verify that `RESEND_API_KEY` is set in your `.env.local`.
+## 2. Входящие (Mailgun)
 
-### Inbound (Mailgun)
-We use a subdomain for inbound processing: `mg.bizmuzik.ru`.
-1. **Add Domain**: In Mailgun, add `mg.bizmuzik.ru`.
-2. **DNS Records**:
-   - **MX**: `10 mxa.mailgun.org` and `10 mxb.mailgun.org` for `mg.bizmuzik.ru`.
-   - **TXT**: Add the SPF and DKIM records provided by Mailgun for the subdomain.
+1. В Mailgun добавить домен `mg.bizmuzik.ru`.
+2. DNS для `mg.bizmuzik.ru`:
+   - **MX**: `10 mxa.mailgun.org` и `10 mxb.mailgun.org`;
+   - **TXT**: SPF и DKIM из кабинета Mailgun.
+3. Создать **Route**:
+   - Expression: `Match Recipient` с `reply\+.*@mg\.bizmuzik\.ru` (или `Catch All`);
+   - Action: `Forward` на `https://bizmuzik.ru/api/email/inbound?secret=<INBOUND_EMAIL_SECRET>`.
 
-## 2. Mailgun Route Configuration
+Письма из CRM уходят с `Reply-To: reply+<id лида>@mg.bizmuzik.ru`, поэтому ответ
+клиента попадает в карточку нужного лида.
 
-To capture replies and send them to our CRM, configure a **Route** in Mailgun:
+## 3. Переменные окружения
 
-1. **Expression Type**: `Catch All` (or `Match Recipient` with `reply\+.*@mg\.bizmuzik\.ru`).
-2. **Action**: `Forward` to `https://bizmuzik.ru/api/email/inbound?secret=[YOUR_INBOUND_EMAIL_SECRET]`.
-
-## 3. Environment Variables
-
-Ensure these are set in your production environment:
+В `.env.local` для разработки, в секрете Lockbox для production:
 
 ```bash
-# Found in Resend Settings
-RESEND_API_KEY="re_xxxxxxxx"
-
-# Generate a long random hex string
-INBOUND_EMAIL_SECRET="your_generated_secret_here"
+UNISENDER_GO_API_KEY="..."
+# необязательно, по умолчанию go1
+UNISENDER_GO_API_URL="https://go1.unisender.ru/ru/transactional/api/v1/email/send.json"
+# домен отправителя должен быть подтверждён в UniSender Go
+EMAIL_FROM="Бизмюзик <noreply@bizmuzik.ru>"
+# длинная случайная строка: openssl rand -hex 32
+INBOUND_EMAIL_SECRET="..."
 ```
 
-## 4. Agent Configuration
+## 4. Email-алиасы агентов
 
-For an agent to send emails:
-1. Go to **CRM / Лиды** and select the **Агенты** tab.
-2. Locate the agent in the table.
-3. In the **Алиас Email** column, type the alias (e.g., `ivan`) and click the checkmark ✓.
-3. The agent will now send emails from `ivan@bizmuzik.ru`.
-4. If no alias is set, the system will use a default address.
+Агент может писать лидам только с настроенным алиасом:
+1. **CRM / Лиды** → вкладка **Агенты**.
+2. В колонке **Алиас Email** ввести алиас (например, `ivan`) и нажать ✓.
+3. Письма агента уходят с `ivan@bizmuzik.ru`. Без алиаса отправка недоступна
+   («Email alias не настроен. Обратитесь к администратору.»).
 
-## 5. Verification
+## 5. Проверка
 
-1. Send a test email from a lead card.
-2. Reply to that email from a personal inbox.
-3. Check if the reply appears in the lead's activity log within ~30 seconds.
+1. Зарегистрировать тестовый аккаунт — письмо подтверждения должно прийти за ~1 минуту.
+2. Отправить письмо из карточки лида.
+3. Ответить на него с личного ящика.
+4. Ответ должен появиться в истории лида в течение ~30 секунд.

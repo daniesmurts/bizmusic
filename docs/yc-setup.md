@@ -76,13 +76,13 @@ The service account used in the API Gateway needs the `serverless.containers.inv
 
 ### 2. Verify Container Visibility
 If the container is not **Public**, it can ONLY be accessed by authorized users or services (like the API Gateway with a service account).
-- Go to **Serverless Containers** -> `bizmusic`.
+- Go to **Serverless Containers** -> `bizmuzik`.
 - In the **Overview** tab, check the **Public** toggle.
 - If it's **Off**, ensure the API Gateway spec has the correct `service_account_id`.
 
 ### 3. Check Container Logs
 The container might be crashing on startup or failing to handle the request.
-- Go to **Serverless Containers** -> `bizmusic`.
+- Go to **Serverless Containers** -> `bizmuzik`.
 - Click on the **Logs** tab.
 - Look for messages like `Listening on port 3000` or any error stack traces.
 
