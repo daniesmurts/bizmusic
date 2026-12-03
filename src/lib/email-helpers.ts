@@ -5,8 +5,8 @@ export function getAgentFromAddress(
   agentAlias: string, 
   agentFirstName: string
 ): string {
-  // Requirement: FROM: [AgentName] из BizMuzik <anna@bizmuzik.ru>
-  return `${agentFirstName} из BizMuzik <${agentAlias}@${BIZMUZIK_DOMAIN}>`;
+  // FROM: "[AgentName] из Бизмюзик <anna@bizmuzik.ru>"
+  return `${agentFirstName} из Бизмюзик <${agentAlias}@${BIZMUZIK_DOMAIN}>`;
 }
 
 export function getReplyToAddress(leadId: string): string {

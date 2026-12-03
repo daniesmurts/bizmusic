@@ -11,6 +11,7 @@ import { count, desc, eq } from "drizzle-orm";
 import { getDownloadSignedUrl, parseStorageObjectRef } from "@/lib/storage";
 import { getAuthUser } from "@/lib/auth/get-user";
 import { sendEmail } from "@/lib/email";
+import { voiceModelReadyTemplate } from "@/lib/emails/templates";
 
 // ---------------------------------------------------------------------------
 // Auth guard — admin only
@@ -213,11 +214,7 @@ export async function adminAttachYandexModelUriAction(
       if (businessWithUser?.user?.email) {
         sendEmail({
           to: businessWithUser.user.email,
-          subject: "Голосовая модель готова — Бизнес Музыка",
-          html: buildModelReadyEmail(
-            businessWithUser.legalName ?? "Ваш бизнес",
-            model.actor.fullName,
-          ),
+          ...voiceModelReadyTemplate({ companyName: businessWithUser.legalName ?? "Ваш бизнес", actorName: model.actor.fullName }),
         }).catch((e) => {
           console.warn("[brand-voice-admin] Failed to send model-ready email:", e);
         });
@@ -275,46 +272,4 @@ export async function adminUpdateBrandVoiceModelStatusAction(
   } catch (err) {
     return { success: false, error: err instanceof Error ? err.message : "Ошибка" };
   }
-}
-
-// ---------------------------------------------------------------------------
-// Email template
-// ---------------------------------------------------------------------------
-
-function buildModelReadyEmail(companyName: string, actorName: string): string {
-  const appUrl = process.env.NEXT_PUBLIC_APP_URL || "https://bizmuzik.ru";
-  return `
-    <div style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto;background:#ffffff;">
-      <div style="background:#0f1117;padding:32px 40px;border-radius:16px 16px 0 0;">
-        <h1 style="color:#00e676;margin:0;font-size:22px;font-weight:900;letter-spacing:-0.5px;">
-          🎙️ Голосовая модель готова!
-        </h1>
-      </div>
-      <div style="padding:32px 40px;background:#f9f9fb;border-radius:0 0 16px 16px;">
-        <p style="font-size:16px;color:#1a1a2e;margin-top:0;">
-          Здравствуйте, <strong>${companyName}</strong>!
-        </p>
-        <p style="color:#4a4a6a;">
-          Обучение голосовой модели на основе записей диктора
-          <strong>${actorName}</strong> успешно завершено.
-        </p>
-        <p style="color:#4a4a6a;">
-          Теперь вы можете создавать голосовые анонсы с персональным голосом в разделе
-          <strong>Анонсы → Brand Voice</strong>.
-        </p>
-        <div style="margin:32px 0;">
-          <a href="${appUrl}/dashboard/announcements"
-             style="display:inline-block;background:#00e676;color:#000;padding:14px 32px;
-                    border-radius:12px;font-weight:900;text-decoration:none;
-                    font-size:14px;letter-spacing:0.5px;text-transform:uppercase;">
-            Создать анонс →
-          </a>
-        </div>
-        <p style="font-size:12px;color:#9999b0;margin-bottom:0;">
-          Если у вас возникли вопросы, напишите на
-          <a href="mailto:support@bizmuzik.ru" style="color:#00e676;">support@bizmuzik.ru</a>
-        </p>
-      </div>
-    </div>
-  `.trim();
 }

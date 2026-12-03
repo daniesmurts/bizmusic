@@ -7,6 +7,7 @@ import {
 import { and, eq, inArray, notInArray, sql } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { sendEmail } from "@/lib/email";
+import { subscriptionActivatedTemplate } from "@/lib/emails/templates";
 import { generateLicenseAction } from "@/lib/actions/licenses";
 import { grantPlatformAnnouncementToBusiness } from "@/lib/actions/platform-announcements";
 import { validateBusinessLegalData } from "@/lib/validation/business";
@@ -399,26 +400,7 @@ export async function POST(req: Request) {
           month: "long",
           year: "numeric",
         });
-        return sendEmail({
-          to: user.email,
-          subject: "Подписка активирована — Бизмюзик",
-          html: `
-            <div style="font-family: sans-serif; max-width: 600px; margin: 0 auto;">
-              <h1 style="color: #333;">Подписка активирована!</h1>
-              <p>Здравствуйте!</p>
-              <p>Ваш платёж успешно обработан. Пробный период активен до <strong>${trialEndFormatted}</strong>.</p>
-              <p>Теперь вам доступен полный функционал платформы BizMusic для легального музыкального оформления вашего заведения.</p>
-              ${generatedLicenseUrl ? `<p>Лицензионный пакет уже сформирован: <a href="${generatedLicenseUrl}">Скачать PDF</a></p>` : ""}
-              <p style="margin-top: 24px;">
-                <a href="${process.env.NEXT_PUBLIC_APP_URL || 'https://bizmuzik.ru'}/dashboard"
-                   style="background: #c6f135; color: #000; padding: 12px 24px; text-decoration: none; border-radius: 8px; font-weight: bold;">
-                  Перейти в кабинет
-                </a>
-              </p>
-              <p style="color: #999; font-size: 12px; margin-top: 32px;">© Бизмюзик — легальная музыка для бизнеса</p>
-            </div>
-          `,
-        });
+        return sendEmail({ to: user.email, ...subscriptionActivatedTemplate({ trialEndsAt: trialEndFormatted, licenseUrl: generatedLicenseUrl }) });
       }).catch((emailError) => {
         console.error("[Webhook] Failed to send activation email:", emailError);
       });

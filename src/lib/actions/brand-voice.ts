@@ -9,6 +9,7 @@ import {
 } from "@/db/schema";
 import { resolveAccessScope } from "@/lib/auth/scope";
 import { sendEmail } from "@/lib/email";
+import { voiceConsentRequestTemplate } from "@/lib/emails/templates";
 import {
   BrandVoiceModelStatus,
   getBrandVoiceProvider,
@@ -132,12 +133,16 @@ export async function createVoiceActorAction(input: CreateVoiceActorInput) {
   // Отправляем приглашение на подпись согласия асинхронно (не блокируем ответ)
   const appUrl = process.env.NEXT_PUBLIC_APP_URL || "https://bizmuzik.ru";
   const consentUrl = `${appUrl}/consent/${token}`;
-  const companyName = business?.legalName ?? "Бизнес Музыка";
+  const companyName = business?.legalName ?? "Бизмюзик";
 
   sendEmail({
     to: normalizedEmail,
-    subject: `Согласие на создание голосовой модели — ${companyName}`,
-    html: buildConsentInviteEmail(normalizedName, companyName, consentUrl, tokenExpiresAt),
+    ...voiceConsentRequestTemplate({
+      actorName: normalizedName,
+      companyName,
+      consentUrl,
+      expiresAt: formatConsentExpiry(tokenExpiresAt),
+    }),
   }).catch((err) => console.error("[BrandVoice] Failed to send consent invite:", err));
 
   // Возвращаем без consentToken (не нужен клиенту)
@@ -183,12 +188,16 @@ export async function resendConsentInviteAction(actorId: string) {
 
   const appUrl = process.env.NEXT_PUBLIC_APP_URL || "https://bizmuzik.ru";
   const consentUrl = `${appUrl}/consent/${token}`;
-  const companyName = business?.legalName ?? "Бизнес Музыка";
+  const companyName = business?.legalName ?? "Бизмюзик";
 
   await sendEmail({
     to: actor.email,
-    subject: `Согласие на создание голосовой модели — ${companyName}`,
-    html: buildConsentInviteEmail(actor.fullName, companyName, consentUrl, tokenExpiresAt),
+    ...voiceConsentRequestTemplate({
+      actorName: actor.fullName,
+      companyName,
+      consentUrl,
+      expiresAt: formatConsentExpiry(tokenExpiresAt),
+    }),
   });
 
   return { success: true };
@@ -555,127 +564,6 @@ export async function getBrandVoiceOverviewAction() {
 // Email helpers (private)
 // ---------------------------------------------------------------------------
 
-function buildConsentInviteEmail(
-  actorName: string,
-  companyName: string,
-  consentUrl: string,
-  expiresAt: Date,
-): string {
-  const expiryFormatted = expiresAt.toLocaleDateString("ru-RU", {
-    day: "2-digit",
-    month: "long",
-    year: "numeric",
-  });
-
-  return `<!DOCTYPE html>
-<html lang="ru">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Согласие на создание голосовой модели</title>
-</head>
-<body style="margin:0;padding:0;background:#f8fafc;font-family:'Helvetica Neue',Arial,sans-serif;color:#1e293b;">
-  <table width="100%" cellpadding="0" cellspacing="0" style="background:#f8fafc;padding:40px 16px;">
-    <tr>
-      <td align="center">
-        <table width="600" cellpadding="0" cellspacing="0" style="background:#ffffff;border-radius:16px;overflow:hidden;box-shadow:0 4px 24px rgba(0,0,0,0.06);">
-
-          <!-- Шапка -->
-          <tr>
-            <td style="background:#0f172a;padding:32px 40px;text-align:center;">
-              <p style="margin:0;font-size:22px;font-weight:900;color:#ffffff;letter-spacing:-0.5px;text-transform:uppercase;">
-                Бизнес <span style="color:#10b981;">Музыка</span>
-              </p>
-              <p style="margin:8px 0 0;font-size:13px;color:#94a3b8;letter-spacing:0.5px;">
-                Платформа лицензионной музыки для бизнеса
-              </p>
-            </td>
-          </tr>
-
-          <!-- Контент -->
-          <tr>
-            <td style="padding:40px;">
-              <h1 style="margin:0 0 8px;font-size:24px;font-weight:800;color:#0f172a;">
-                Запрос на согласие
-              </h1>
-              <p style="margin:0 0 24px;font-size:15px;color:#64748b;line-height:1.6;">
-                Здравствуйте, <strong>${escapeHtml(actorName)}</strong>!
-              </p>
-              <p style="margin:0 0 24px;font-size:15px;color:#334155;line-height:1.6;">
-                Компания <strong>${escapeHtml(companyName)}</strong> запрашивает ваше согласие
-                на <strong>создание персональной голосовой модели на основе ваших аудиозаписей</strong>
-                в системе Бизнес Музыка.
-              </p>
-              <p style="margin:0 0 24px;font-size:15px;color:#334155;line-height:1.6;">
-                Голосовая модель будет использоваться исключительно для генерации
-                аудиообъявлений в точках продаж компании.
-              </p>
-
-              <!-- Детали -->
-              <table width="100%" cellpadding="0" cellspacing="0"
-                style="background:#f1f5f9;border-radius:12px;padding:20px;margin-bottom:32px;">
-                <tr>
-                  <td style="font-size:13px;color:#64748b;padding-bottom:8px;">Компания</td>
-                  <td style="font-size:14px;font-weight:600;color:#0f172a;text-align:right;">${escapeHtml(companyName)}</td>
-                </tr>
-                <tr>
-                  <td style="font-size:13px;color:#64748b;padding-bottom:8px;">Получатель</td>
-                  <td style="font-size:14px;font-weight:600;color:#0f172a;text-align:right;">${escapeHtml(actorName)}</td>
-                </tr>
-                <tr>
-                  <td style="font-size:13px;color:#64748b;">Ссылка действительна до</td>
-                  <td style="font-size:14px;font-weight:600;color:#0f172a;text-align:right;">${expiryFormatted}</td>
-                </tr>
-              </table>
-
-              <!-- CTA -->
-              <table width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:24px;">
-                <tr>
-                  <td align="center">
-                    <a href="${consentUrl}"
-                      style="display:inline-block;background:#10b981;color:#ffffff;font-size:16px;font-weight:700;
-                             text-decoration:none;padding:16px 40px;border-radius:12px;letter-spacing:0.2px;">
-                      Ознакомиться и подписать →
-                    </a>
-                  </td>
-                </tr>
-              </table>
-
-              <p style="margin:0 0 8px;font-size:13px;color:#94a3b8;text-align:center;">
-                Если кнопка не работает, скопируйте ссылку в браузер:
-              </p>
-              <p style="margin:0;font-size:12px;color:#6366f1;text-align:center;word-break:break-all;">
-                ${consentUrl}
-              </p>
-            </td>
-          </tr>
-
-          <!-- Подвал -->
-          <tr>
-            <td style="background:#f8fafc;padding:24px 40px;border-top:1px solid #e2e8f0;text-align:center;">
-              <p style="margin:0;font-size:12px;color:#94a3b8;line-height:1.6;">
-                Вы получили это письмо, потому что вас указали как диктора в системе Бизнес Музыка.<br />
-                Если вы не ожидали этого письма, просто проигнорируйте его.
-              </p>
-              <p style="margin:8px 0 0;font-size:12px;color:#cbd5e1;">
-                © 2026 Бизнес Музыка. Все права защищены.
-              </p>
-            </td>
-          </tr>
-
-        </table>
-      </td>
-    </tr>
-  </table>
-</body>
-</html>`;
-}
-
-function escapeHtml(str: string): string {
-  return str
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
+function formatConsentExpiry(expiresAt: Date): string {
+  return expiresAt.toLocaleDateString("ru-RU", { day: "2-digit", month: "long", year: "numeric" });
 }

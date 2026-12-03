@@ -7,14 +7,14 @@ import "server-only";
  * Env:
  * - UNISENDER_GO_API_KEY
  * - UNISENDER_GO_API_URL (optional; account may live on go2.unisender.ru)
- * - EMAIL_FROM, e.g. "BizMuzik <noreply@bizmuzik.ru>" (domain must be verified in UniSender Go)
+ * - EMAIL_FROM, e.g. "Бизмюзик <noreply@bizmuzik.ru>" (domain must be verified in UniSender Go)
  */
 
 const API_URL =
   process.env.UNISENDER_GO_API_URL ||
   "https://go1.unisender.ru/ru/transactional/api/v1/email/send.json";
 
-const DEFAULT_FROM = "BizMuzik <noreply@bizmuzik.ru>";
+const DEFAULT_FROM = "Бизмюзик <noreply@bizmuzik.ru>";
 
 interface SendEmailProps {
   to: string | string[];

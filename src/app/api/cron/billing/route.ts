@@ -6,6 +6,7 @@ import { tbank } from "@/lib/payments/tbank";
 import { PLANS } from "@/lib/payments/plans";
 import { getLivePlanPricing } from "@/lib/payments/plans-server";
 import { sendEmail } from "@/lib/email";
+import { paymentFailedTemplate, subscriptionEndedTemplate, subscriptionRenewedTemplate, subscriptionSuspendedTemplate } from "@/lib/emails/templates";
 import crypto from "crypto";
 
 function verifyCronSecret(req: Request): boolean {
@@ -90,26 +91,7 @@ export async function GET(req: Request) {
           // Send expiration email
           try {
             if (owner.email) {
-              const appUrl = process.env.NEXT_PUBLIC_APP_URL || "https://bizmuzik.ru";
-              await sendEmail({
-                to: owner.email,
-                subject: "Срок действия лицензии истекает — Бизмюзик",
-                html: `
-                  <div style="font-family: sans-serif; max-width: 600px; margin: 0 auto;">
-                    <h1 style="color: #333;">Подписка завершена</h1>
-                    <p>Здравствуйте!</p>
-                    <p>Ваша подписка BizMusic завершена, как вы и запланировали. Доступ к музыкальным каталогам приостановлен.</p>
-                    <p>Если вы хотите возобновить подписку, вы можете сделать это в любой момент.</p>
-                    <p style="margin-top: 24px;">
-                      <a href="${appUrl}/dashboard/subscription"
-                         style="background: #c6f135; color: #000; padding: 12px 24px; text-decoration: none; border-radius: 8px; font-weight: bold;">
-                        Возобновить подписку
-                      </a>
-                    </p>
-                    <p style="color: #999; font-size: 12px; margin-top: 32px;">© BizMusic — легальная музыка для бизнеса</p>
-                  </div>
-                `,
-              });
+              await sendEmail({ to: owner.email, ...subscriptionEndedTemplate() });
             }
           } catch (emailError) {
             console.error("[Cron] Failed to send expiration email:", emailError);
@@ -206,25 +188,7 @@ export async function GET(req: Request) {
             if (owner?.email) {
               const nextExpiryFormatted = nextExpiration.toLocaleDateString("ru-RU", { day: "numeric", month: "long", year: "numeric" });
               const amountFormatted = (priceToCharge / 100).toLocaleString("ru-RU");
-              await sendEmail({
-                to: owner.email,
-                subject: "Подписка продлена — BizMusic",
-                html: `
-                  <div style="font-family: sans-serif; max-width: 600px; margin: 0 auto;">
-                    <h1 style="color: #333;">Подписка продлена!</h1>
-                    <p>Здравствуйте!</p>
-                    <p>Мы успешно списали <strong>${amountFormatted} ₽</strong> за продление подписки <strong>${plan.name}</strong>.</p>
-                    <p>Следующая дата продления: <strong>${nextExpiryFormatted}</strong>.</p>
-                    <p style="margin-top: 24px;">
-                      <a href="${process.env.NEXT_PUBLIC_APP_URL || 'https://bizmuzik.ru'}/dashboard"
-                         style="background: #c6f135; color: #000; padding: 12px 24px; text-decoration: none; border-radius: 8px; font-weight: bold;">
-                        Перейти в кабинет
-                      </a>
-                    </p>
-                    <p style="color: #999; font-size: 12px; margin-top: 32px;">© BizMusic — легальная музыка для бизнеса</p>
-                  </div>
-                `,
-              });
+              await sendEmail({ to: owner.email, ...subscriptionRenewedTemplate({ amount: `${amountFormatted} ₽`, planName: plan.name, nextDate: nextExpiryFormatted }) });
             }
           } catch (emailError) {
             console.error("[Cron] Failed to send renewal email:", emailError);
@@ -259,26 +223,7 @@ export async function GET(req: Request) {
             // Send subscription expired due to payment failure email
             try {
               if (owner?.email) {
-                const appUrl = process.env.NEXT_PUBLIC_APP_URL || "https://bizmuzik.ru";
-                await sendEmail({
-                  to: owner.email,
-                  subject: "Подписка приостановлена — требуется действие",
-                  html: `
-                    <div style="font-family: sans-serif; max-width: 600px; margin: 0 auto;">
-                      <h1 style="color: #e53e3e;">Подписка приостановлена</h1>
-                      <p>Здравствуйте!</p>
-                      <p>Нам не удалось списать средства за продление подписки после ${MAX_BILLING_RETRIES} попыток. Доступ к сервису приостановлен.</p>
-                      <p>Пожалуйста, обновите платёжные данные, чтобы восстановить доступ.</p>
-                      <p style="margin-top: 24px;">
-                        <a href="${appUrl}/dashboard/subscription"
-                           style="background: #e53e3e; color: #fff; padding: 12px 24px; text-decoration: none; border-radius: 8px; font-weight: bold;">
-                          Обновить способ оплаты
-                        </a>
-                      </p>
-                      <p style="color: #999; font-size: 12px; margin-top: 32px;">© BizMusic — легальная музыка для бизнеса</p>
-                    </div>
-                  `,
-                });
+                await sendEmail({ to: owner.email, ...subscriptionSuspendedTemplate({ attempts: MAX_BILLING_RETRIES }) });
               }
             } catch (emailError) {
               console.error("[Cron] Failed to send expiration email:", emailError);
@@ -291,26 +236,7 @@ export async function GET(req: Request) {
             if (recentFailures.length === 1) {
               try {
                 if (owner?.email) {
-                  const appUrl = process.env.NEXT_PUBLIC_APP_URL || "https://bizmuzik.ru";
-                  await sendEmail({
-                    to: owner.email,
-                    subject: "Ошибка оплаты — проверьте карту",
-                    html: `
-                      <div style="font-family: sans-serif; max-width: 600px; margin: 0 auto;">
-                        <h1 style="color: #dd6b20;">Не удалось списать средства</h1>
-                        <p>Здравствуйте!</p>
-                        <p>При попытке продлить вашу подписку произошла ошибка списания. Мы повторим попытку автоматически.</p>
-                        <p>Пожалуйста, убедитесь, что на карте достаточно средств, или обновите платёжные данные.</p>
-                        <p style="margin-top: 24px;">
-                          <a href="${appUrl}/dashboard/subscription"
-                             style="background: #dd6b20; color: #fff; padding: 12px 24px; text-decoration: none; border-radius: 8px; font-weight: bold;">
-                            Проверить подписку
-                          </a>
-                        </p>
-                        <p style="color: #999; font-size: 12px; margin-top: 32px;">© BizMusic — легальная музыка для бизнеса</p>
-                      </div>
-                    `,
-                  });
+                  await sendEmail({ to: owner.email, ...paymentFailedTemplate() });
                 }
               } catch (emailError) {
                 console.error("[Cron] Failed to send retry warning email:", emailError);
